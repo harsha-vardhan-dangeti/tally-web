@@ -39,6 +39,35 @@ describe("card bills after a payment", () => {
   });
 });
 
+describe("paying a card", () => {
+  // Statement on the 5th, due on the 25th; ₹12,000 billed, ₹2,000 spent since.
+  const bank: Account = { id: "b", name: "HDFC", kind: "bank", balance: 50_000_00, order: 0, updatedAt: d(2026, 11, 1).getTime(), tracked: true };
+  const card: Account = { id: "c", name: "Amex", kind: "card", balance: 12_000_00, order: 1, updatedAt: d(2026, 11, 6).getTime(), tracked: true, statementDay: 5, dueDay: 25 };
+  const charge = expense("dinner", 2_000_00, "Amex", d(2026, 11, 10));
+  const pay = (amount: number, at: Date) => ({ id: `p${amount}`, fromId: "b", toId: "c", fromName: "HDFC", toName: "Amex", amount, note: "Amex bill", occurredAt: at.getTime(), createdAt: at.getTime() });
+  const status = (transfers: ReturnType<typeof pay>[], on: Date) => cardStatus(card, state({ accounts: [bank, card], expenses: [charge], transfers }), on);
+
+  it("pays the bill: nothing due, and what's spent since waits for the next bill", () => {
+    const bill = status([pay(12_000_00, d(2026, 11, 14))], d(2026, 11, 15));
+    expect(bill?.due).toBeNull();
+    expect(bill?.unbilled).toBe(2_000_00);
+  });
+  it("pays part of it: the rest is still due", () => {
+    expect(status([pay(5_000_00, d(2026, 11, 14))], d(2026, 11, 15))?.due?.amount).toBe(7_000_00);
+  });
+  it("pays early, everything owed: nothing due now or on the next statement", () => {
+    const early = [pay(14_000_00, d(2026, 11, 14))];
+    expect(status(early, d(2026, 11, 15))?.due).toBeNull();
+    // 5 Dec: the next statement has nothing on it, so nothing is due on 25 Dec either.
+    const next = status(early, d(2026, 12, 6));
+    expect(next?.due).toBeNull();
+    expect(next?.overdue).toBeNull();
+    // Already paid, so it isn't waiting for the next bill.
+    expect(status(early, d(2026, 11, 15))?.unbilled).toBe(0);
+    expect(status([pay(13_000_00, d(2026, 11, 14))], d(2026, 11, 15))?.unbilled).toBe(1_000_00);
+  });
+});
+
 describe("scheduled flows by account", () => {
   const bank: Account = { id: "b", name: "HDFC", kind: "bank", balance: 50_000_00, order: 0, updatedAt: d(2026, 11, 1).getTime(), tracked: true };
   const card: Account = { id: "c", name: "Amex", kind: "card", balance: 12_000_00, order: 1, updatedAt: d(2026, 11, 6).getTime(),

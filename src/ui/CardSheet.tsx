@@ -8,6 +8,7 @@ import { formatMoney } from "../core/money";
 import { BarList, ChartCard, ColumnChart, DataTable } from "./charts";
 import { Progress, Sheet, Toggle } from "./components";
 import { CategoryIcon, Icon } from "./icons";
+import { PayCardSheet } from "./PayCardSheet";
 
 const short = (d: Date | number) => new Date(d).toLocaleDateString([], { day: "numeric", month: "short" });
 const shortYear = (d: Date | number) => new Date(d).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
@@ -26,7 +27,8 @@ export function CardSheet({ cardId, onClose, onEdit, onOpenExpense }: {
   const [linking, setLinking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [addEarlier, setAddEarlier] = useState(false);
-  useEffect(() => { setAll(false); setLinking(false); setAddEarlier(false); }, [cardId]);
+  const [paying, setPaying] = useState(false);
+  useEffect(() => { setAll(false); setLinking(false); setAddEarlier(false); setPaying(false); }, [cardId]);
 
   const unlinked = unlinkedCardExpenses(s);
   useEffect(() => { if (linking) setPicked(new Set(unlinked.map((e) => e.id))); }, [linking]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -77,6 +79,11 @@ export function CardSheet({ cardId, onClose, onEdit, onOpenExpense }: {
             </div>
             <div><dt>Since the statement</dt><dd className="num">{bill.unbilled === null ? "—" : money(bill.unbilled)}</dd></div>
           </dl>
+        )}
+        {act.owed > 0 && (
+          <button className="btn primary" onClick={() => setPaying(true)}>
+            <Icon name="transfer" size={16} />{bill?.due || bill?.overdue ? "Pay bill" : "Pay early"}
+          </button>
         )}
         {bill && <span className="tiny t-muted">Next statement {short(bill.nextStatement)}, to pay by {short(bill.nextDue)}{a.autoPay && a.payFrom ? ` · bill paid from ${s.accounts.find((x) => x.id === a.payFrom)?.name ?? "another account"}` : ""}</span>}
         {usage && (
@@ -206,6 +213,7 @@ export function CardSheet({ cardId, onClose, onEdit, onOpenExpense }: {
           </div>
         </section>
       )}
+      <PayCardSheet cardId={paying ? a.id : null} onClose={() => setPaying(false)} />
     </Sheet>
   );
 }

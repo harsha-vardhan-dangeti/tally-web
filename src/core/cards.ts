@@ -42,7 +42,10 @@ export interface CardBill {
   overdue: { amount: number; date: Date } | null;
   /** When the bill being built now (the next statement's) will be due. */
   nextDue: Date;
-  /** Spent since the last statement (known only when the card follows its transactions). */
+  /**
+   * Spent since the last statement and still owed, so on the next bill (known only when the card
+   * follows its transactions). Paying early brings it down.
+   */
   unbilled: number | null;
   nextStatement: Date;
 }
@@ -59,7 +62,7 @@ export function cardBill(owed: number, spentSince: number | null, statementDay: 
     due: billed > 0 && c.dueDate >= today ? { amount: billed, date: c.dueDate } : null,
     overdue: billed > 0 && spentSince !== null && c.dueDate < today ? { amount: billed, date: c.dueDate } : null,
     nextDue: c.nextDueDate,
-    unbilled: spentSince,
+    unbilled: spentSince === null ? null : Math.min(spentSince, Math.max(0, owed)),
     nextStatement: c.nextStatement,
   };
 }

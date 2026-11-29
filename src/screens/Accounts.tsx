@@ -15,6 +15,7 @@ import { Empty, Field, Sheet } from "../ui/components";
 import { ChartCard, DataTable, TrendLine } from "../ui/charts";
 import { ProfileButton } from "../ui/ProfileMenu";
 import { CardSheet } from "../ui/CardSheet";
+import { PayCardSheet } from "../ui/PayCardSheet";
 import { AccountSheet } from "./AccountSheet";
 import { GroupsSection } from "./Groups";
 import { LinkAccountsSheet } from "../ui/LinkAccountsSheet";
@@ -40,6 +41,7 @@ export function Accounts({ onOpen }: { onOpen?: (e: Expense) => void } = {}) {
   const [moving, setMoving] = useState(false);
   const [sip, setSip] = useState<ScheduledTransfer | "new" | null>(null);
   const [allTransfers, setAllTransfers] = useState(false);
+  const [paying, setPaying] = useState<string | null>(null);
   const [newGroup, setNewGroup] = useState(false);
   const now = new Date();
   const series = useMemo(() => netWorthSeries(accountsNow(s), now, 12, s.loans), [s.accounts, s.loans, s.expenses, s.incomes, s.ledger]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -118,7 +120,8 @@ export function Accounts({ onOpen }: { onOpen?: (e: Expense) => void } = {}) {
                 <div className="section-title"><span>{g.title}</span><span className="t-muted num">{g.kinds.includes("card") ? cardsSummary(list, s) || signed(total) : g.kinds.includes("investment") ? investSummary(s) || signed(total) : signed(total)}</span></div>
                 <div className="card flush divided">
                   {list.map((acct) => (
-                    <button key={acct.id} className="list-row row-btn" onClick={() => (acct.kind === "card" ? setViewing(acct.id) : setViewingAccount(acct.id))}>
+                    <div key={acct.id}>
+                    <button className="list-row row-btn" onClick={() => (acct.kind === "card" ? setViewing(acct.id) : setViewingAccount(acct.id))}>
                       <span className={`acct-icon ${acct.kind}`}><Icon name={acct.kind === "card" ? "card" : acct.kind === "investment" ? "trend" : acct.kind === "cash" ? "bag" : "home"} size={18} /></span>
                       <span className="grow col">
                         <span className="t-strong">{acct.name}</span>
@@ -129,6 +132,14 @@ export function Accounts({ onOpen }: { onOpen?: (e: Expense) => void } = {}) {
                       </span>
                       <AccountBalance acct={acct} />
                     </button>
+                    {acct.kind === "card" && liveBalance(acct, s) > 0 && (
+                      <div className="row-actions">
+                        <button className="btn small-btn" onClick={() => setPaying(acct.id)} aria-label={`Pay ${acct.name}`}>
+                          <Icon name="transfer" size={14} />{cardStatus(acct, s)?.due || cardStatus(acct, s)?.overdue ? "Pay bill" : "Pay early"}
+                        </button>
+                      </div>
+                    )}
+                    </div>
                   ))}
                 </div>
               </section>
@@ -226,6 +237,7 @@ export function Accounts({ onOpen }: { onOpen?: (e: Expense) => void } = {}) {
       <CardSheet cardId={viewing} onClose={() => setViewing(null)} onEdit={(a) => { setViewing(null); setEditing(a); }} onOpenExpense={onOpen} />
       <AccountEditor value={editing} onClose={() => setEditing(null)} onSplitwise={() => { setEditing(null); setNewGroup(true); }} />
       <TransferSheet open={moving} onClose={() => setMoving(false)} />
+      <PayCardSheet cardId={paying} onClose={() => setPaying(null)} />
       <SipSheet value={sip} onClose={() => setSip(null)} />
     </div>
   );
