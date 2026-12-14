@@ -62,6 +62,21 @@ describe("parseBackup", () => {
     expect(b.skipped).toBe(2);
   });
 
+  it("keeps payments waiting to be confirmed, days up to the 31st, and what a card has paid by itself", () => {
+    const missed = ["2026-10", "2026-11"];
+    const b = parseBackup(file({
+      bills: [{ id: "b", name: "Rent", amount: 100, day: 31, missed }],
+      recurringIncomes: [{ id: "r", amount: 100, day: 31, missed }],
+      loans: [{ id: "l", name: "Car", principal: 100, emi: 10, months: 12, firstDueAt: 1_760_000_000_000, ratePct: 9, missed: ["2026-10", 5] }],
+      accounts: [{ id: "c", name: "Regalia", kind: "card", balance: 0, autoPay: true, autoPaySince: 1_760_000_000_000, autoPaid: "2026-12-2" }],
+      settings: { scheduledTransfers: [{ id: "s", fromId: "a", toId: "b", amount: 100, day: 31, missed }] },
+    }));
+    expect(b.skipped).toBe(0);
+    expect([b.bills[0].missed, b.recurringIncomes[0].missed, b.loans[0].missed, b.settings.scheduledTransfers?.[0].missed]).toEqual([missed, missed, ["2026-10"], missed]);
+    expect(b.recurringIncomes[0].day).toBe(31);
+    expect(b.accounts[0]).toMatchObject({ autoPaySince: 1_760_000_000_000, autoPaid: "2026-12-2" });
+  });
+
   it("keeps one copy of a repeated expense ID", () => {
     const b = parseBackup(file({ expenses: [expense({ amount: 100 }), expense({ amount: 200 })] }));
     expect(b.expenses).toHaveLength(1);

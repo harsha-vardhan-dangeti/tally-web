@@ -1,6 +1,6 @@
-# Checks every push and pull request to main. Vercel deploys main on its own; this catches problems
-# Vercel's build doesn't run: the test suite (including the security guardrails) and known-vulnerable
-# dependencies.
+# Checks every push and pull request to main. Vercel deploys main on its own, and its build runs the
+# type check and test suite too, so a release with failing tests never goes live. This adds what that
+# build leaves out: coverage, the browser tests and known-vulnerable dependencies.
 name: CI
 
 on:
@@ -33,7 +33,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc --noEmit -p .
       - run: npx tsc --ignoreConfig --noEmit --strict --target es2022 --lib es2022,dom --module esnext --moduleResolution bundler --skipLibCheck api/collect.ts api/delete-account.ts
-      - run: npx vitest run
+      - run: npm run coverage
       - run: npm audit --omit=dev --audit-level=high
       # Builds and runs scripts/check-build.mjs, which fails on secrets or outside scripts in dist/.
       - run: npm run build
+      # Real journeys in a browser, against a fake account server (e2e/cloud.ts).
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser

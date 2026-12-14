@@ -52,6 +52,11 @@ function cleanProps(v: unknown): Row {
   return out;
 }
 
+/** The kind of error, and places in Tally's code. Older versions also send the message, which can quote what someone typed. */
+const errorKind = (v: unknown) => (typeof v === "string" && /^[A-Z][A-Za-z]{0,30}(Error|Exception)$|^Error$/.test(v) ? v : "Error");
+const errorPlaces = (v: unknown) =>
+  (typeof v === "string" ? v.slice(0, 8000).split("\n") : []).map((l) => /(?:^|[\s(@])(\/[\w./-]+:\d+:\d+)\)?$/.exec(l.trim())?.[1]).filter(Boolean).slice(0, 30).join("\n").slice(0, 4000);
+
 let admin: SupabaseClient | null = null;
 function db(): SupabaseClient | null {
   if (admin) return admin;
@@ -96,10 +101,9 @@ export async function POST(request: Request): Promise<Response> {
 
   if (isRow(body.error)) {
     const e = body.error;
-    const message = text(e.message, 500);
-    if (message) {
+    if (typeof e.message === "string") {
       const { error } = await client.from("client_errors").insert({
-        device, message, stack: text(e.stack, 4000), path: text(e.path, 200), release, user_agent: text(e.userAgent, 300),
+        device, message: errorKind(e.message), stack: errorPlaces(e.stack), path: text(e.path, 200), release, user_agent: text(e.userAgent, 300),
       });
       if (error) return done(500);
     }

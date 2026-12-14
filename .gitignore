@@ -5,3 +5,7 @@ dist/
 .vercel
 .playwright-mcp/
 .env*
+coverage/
+test-results/
+playwright-report/
+.e2e-dist/

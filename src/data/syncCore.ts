@@ -24,6 +24,8 @@ export interface Change {
   deleted: boolean;
   /** Epoch ms of the edit on this device. */
   changedAt: number;
+  /** Why the server refused it. It waits here until the person tries again or edits the record. */
+  refused?: string;
 }
 
 export interface RemoteRow {
@@ -53,6 +55,15 @@ export function toSyncData(store: StoreName, value: unknown): { kind: SyncKind; 
   }
   const id = store === "budgets" ? v.category : v.id;
   return typeof id === "string" && id ? { kind, id, data: value } : null;
+}
+
+/** The queue entry for a saved value, or for a deletion (null). Null when the record doesn't sync. */
+export function toChange(store: StoreName, key: string, value: unknown | null, changedAt: number): Change | null {
+  const kind = KIND_OF[store];
+  if (!kind) return null;
+  if (value === null) return store === "kv" ? null : { key: changeKey(kind, key), kind, record_id: key, data: null, deleted: true, changedAt };
+  const s = toSyncData(store, value);
+  return s && { key: changeKey(s.kind, s.id), kind: s.kind, record_id: s.id, data: s.data, deleted: false, changedAt };
 }
 
 /** The value to store locally for a downloaded row; settings keep this device's own fields. */
@@ -117,3 +128,51 @@ export function firstSignInPlan(local: LocalRecord[], remote: RemoteRow[]): { up
   }
   return { uploads: out, dropChipIds };
 }
+
+/** Same data, whatever order the fields are in: the server stores them in its own order. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  const keys = (o: Record<string, unknown>) => Object.keys(o).filter((k) => o[k] !== undefined);
+  const kx = keys(x);
+  return kx.length === keys(y).length && kx.every((k) => same(x[k], y[k]));
+}
+
+/**
+ * Compares this device with everything in the account, to find what never uploaded.
+ * `cursor` is how far this device has downloaded: a different copy from before it means the edit
+ * was made here, and one from after it means another device changed the record since.
+ */
+export function missedChanges(
+  local: LocalRecord[], remote: RemoteRow[], at: { cursor: string | null; queued: Set<string>; now: number },
+): { uploads: Change[]; bringBack: RemoteRow[] } {
+  const account = new Map(remote.map((r) => [changeKey(r.kind, r.record_id), r]));
+  const here = new Set<string>();
+  const uploads: Change[] = [];
+  for (const rec of local) {
+    const s = toSyncData(rec.store, rec.value);
+    if (!s) continue;
+    const key = changeKey(s.kind, s.id);
+    here.add(key);
+    if (at.queued.has(key)) continue;
+    const change = { key, kind: s.kind, record_id: s.id, data: s.data, deleted: false };
+    const there = account.get(key);
+    if (!there) uploads.push({ ...change, changedAt: 1 });
+    else if (!there.deleted && at.cursor && there.synced_at <= at.cursor && !same(s.data, there.data)) {
+      uploads.push({ ...change, changedAt: Math.max(at.now, Date.parse(there.changed_at) + 1) });
+    }
+  }
+  // Losing a record is worse than seeing a deleted one again, so a gap here is filled from the account.
+  const bringBack = remote.filter((r) => {
+    const key = changeKey(r.kind, r.record_id);
+    return !r.deleted && !here.has(key) && !at.queued.has(key) && !!at.cursor && r.synced_at <= at.cursor;
+  });
+  return { uploads, bringBack };
+}
+
+/** True when the server refused the data itself (too big, not allowed), so sending it again won't help. */
+export const isRefusal = (error: { code?: string }, status: number) => status === 413 || /^2[23]/.test(error.code ?? "");
+
+/** How long to wait before syncing again after `failures` in a row: a minute, doubling up to 15. */
+export const retryDelay = (failures: number) => Math.min(60_000 * 2 ** Math.max(Math.min(failures, 10) - 1, 0), 900_000);

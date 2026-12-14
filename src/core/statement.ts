@@ -1,3 +1,4 @@
+import { MAX_AMOUNT } from "./money";
 import { guessCategory, type Category } from "./categories";
 import { matchRule } from "./rules";
 import { titleCase } from "./smartParser";
@@ -149,7 +150,7 @@ export function parseStatementAmount(raw: string): { paise: number; marker: "dr"
   const digits = s.replace(/[^0-9.]/g, "");
   if (!/\d/.test(digits)) return null;
   const value = Math.round(parseFloat(digits) * 100);
-  if (!Number.isFinite(value)) return null;
+  if (!Number.isFinite(value) || value > MAX_AMOUNT) return null;
   return { paise: negative ? -value : value, marker };
 }
 

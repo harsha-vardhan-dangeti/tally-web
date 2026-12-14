@@ -1,4 +1,4 @@
-import { myShareOf, yourShare } from "./smartParser";
+import { equalShare, myShareOf } from "./smartParser";
 
 /**
  * Who owes whom. Balances come from two places:
@@ -65,7 +65,7 @@ export function splitNames(text: string): string[] {
 }
 
 /** Each person's share of a split expense (an equal split, as the expense records it). */
-export const sharePerPerson = (e: Pick<SplitExpense, "amount" | "splitWays">) => yourShare(e.amount, e.splitWays);
+export const sharePerPerson = (e: Pick<SplitExpense, "amount" | "splitWays">) => equalShare(e.amount, e.splitWays);
 
 /** What one person owes on an expense you paid: their amount in an unequal split, else an equal share. */
 export function shareOfPerson(e: Pick<SplitExpense, "amount" | "splitWays" | "shares">, name: string): number {

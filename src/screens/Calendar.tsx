@@ -233,7 +233,7 @@ export function IncomeEditor({ value, onClose }: { value: { income: Income | nul
       const month = monthKey(new Date(receivedAt));
       id = `income-${ruleId}-${month}`;
       saveRecurringIncome({
-        id: ruleId, source: source.trim(), amount: paise, day: Math.min(d, 28), account: account.trim(), note: note.trim(),
+        id: ruleId, source: source.trim(), amount: paise, day: d, account: account.trim(), note: note.trim(),
         autoLog: true, lastLoggedMonth: month,
       });
     }

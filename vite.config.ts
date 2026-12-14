@@ -95,5 +95,16 @@ export default defineConfig({
     rollupOptions: { input: { landing: "index.html", app: "app.html", privacy: "privacy.html", pay: "pay.html", notFound: "404.html" } },
   },
   preview: { headers: productionHeaders },
-  test: { environment: "node" },
+  test: {
+    environment: "node",
+    // An IndexedDB in memory. Without one every save fails, and Tally takes back what isn't saved.
+    setupFiles: ["fake-indexeddb/auto"],
+    // Browser tests in e2e/ run with Playwright (npm run test:browser).
+    include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
+    coverage: {
+      include: ["src/**/*.{ts,tsx}", "api/*.ts"], exclude: ["**/*.test.ts"], reporter: ["text-summary", "json-summary"],
+      // The calculations must stay thoroughly tested. Screens and sync are covered by the browser tests instead.
+      thresholds: { "src/core/**": { lines: 95 } },
+    },
+  },
 } as any);

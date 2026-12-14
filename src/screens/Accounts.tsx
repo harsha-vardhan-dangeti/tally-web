@@ -411,6 +411,7 @@ function SipSheet({ value, onClose }: { value: ScheduledTransfer | "new" | null;
       id: editing?.id ?? uid(), fromId, toId: into, amount: paise, day, note: name.trim(),
       // A new SIP whose day has passed starts next month, unless this month's should be recorded now.
       lastLoggedMonth: editing ? editing.lastLoggedMonth : passed && !recordNow ? key : "",
+      ...(editing?.missed ? { missed: editing.missed } : {}),
     };
     saveScheduledTransfer(rule);
     if (!editing && passed && recordNow) runDueTransfers();
@@ -705,6 +706,8 @@ function AccountEditor({ value, onClose, onSplitwise }: { value: Account | "new"
           ...(kind === "card" && statementDay && dueDay ? { statementDay, dueDay } : {}),
           ...(kind === "card" && parsePaise(limit) ? { limit: parsePaise(limit)! } : {}),
           ...(kind === "card" && statementDay && dueDay && autoPay && payFrom ? { autoPay: true, payFrom } : {}),
+          ...(acct?.autoPaySince ? { autoPaySince: acct.autoPaySince } : {}),
+          ...(acct?.autoPaid ? { autoPaid: acct.autoPaid } : {}),
           ...(kind === "investment" && amountOrZero(invested) !== null ? { invested: amountOrZero(invested)!, investedAt: Date.now() } : {}),
         });
         onClose();

@@ -1,7 +1,7 @@
 import { useContext, useMemo, useState, type ReactNode } from "react";
 import {
-  accountsNow, backupOverdueDays, budgetSnapshot, budgetSpent, cardActivity, cardLimitUsage, cardSpendByMonth, cardStatus, counts, homeBalance, inMonth, investmentsSummary,
-  nextDue, recurringSuggestions, unlinkedCardExpenses, unlinkedGroups, useTally, type Account, type Chip, type Expense,
+  accountsNow, backupOverdueDays, billsIn, budgetSnapshot, budgetSpent, cardActivity, cardLimitUsage, cardSpendByMonth, cardStatus, counts, homeBalance, inMonth, investmentsSummary,
+  missedDues, nextDue, recurringSuggestions, unlinkedCardExpenses, unlinkedGroups, useTally, type Account, type Chip, type Expense,
 } from "../data/store";
 import { addMonths, dayOfMonth, daysInMonth, monthKey, monthLabel, monthRange } from "../core/budget";
 import { people, peopleTotals } from "../core/people";
@@ -16,6 +16,8 @@ import { CategoryIcon, Icon } from "../ui/icons";
 import { Progress } from "../ui/components";
 import { BarList, LegendItem, PaceChart, Sparkline } from "../ui/charts";
 import { CardSheet } from "../ui/CardSheet";
+import { SafeToSpendSheet } from "../ui/SafeToSpendSheet";
+import { MissedSheet } from "../ui/MissedSheet";
 import { LinkAccountsSheet } from "../ui/LinkAccountsSheet";
 import { TallyMarks } from "../ui/tally";
 import { ProfileButton, ShellContext } from "../ui/ProfileMenu";
@@ -24,6 +26,7 @@ import { ChipButton, ChipEditor, ExpenseRowView, greeting } from "./Activity";
 export type Destination = "activity" | "reports" | "plan" | "people" | "accounts";
 
 const RECAP_SEEN = "tally:recapSeen";
+const HELD_SEEN = "tally:heldBackSeen";
 const seenRecap = (key: string) => { try { return localStorage.getItem(RECAP_SEEN) === key; } catch { return false; } };
 
 /** Home: today's number first, then this month at a glance. Each card leads to the screen with the detail. */
@@ -48,8 +51,9 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
   const recent = s.expenses.filter((e) => !e.pending).slice(0, 6);
   const found = useMemo(() => recurringSuggestions(s, now.getTime()), [s.expenses, s.bills, s.settings.dismissedRecurring]); // eslint-disable-line react-hooks/exhaustive-deps
   // Insights compare months, so only monthly budgets go in.
-  const note = useMemo(() => insights(s.expenses, now, now, s.settings.monthlyBudget, s.budgets.filter((b) => !b.period || b.period === "month"))[0],
-    [s.expenses, s.budgets, s.settings.monthlyBudget]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bills = useMemo(() => billsIn(s, now), [s.expenses, s.bills, s.loans, s.settings]); // eslint-disable-line react-hooks/exhaustive-deps
+  const note = useMemo(() => insights(s.expenses, now, now, s.settings.monthlyBudget, s.budgets.filter((b) => !b.period || b.period === "month"), bills)[0],
+    [s.expenses, s.budgets, s.settings.monthlyBudget, bills]); // eslint-disable-line react-hooks/exhaustive-deps
   const series = useMemo(() => netWorthSeries(accountsNow(s), now, 6, s.loans), [s.accounts, s.loans, s.expenses, s.incomes, s.ledger]); // eslint-disable-line react-hooks/exhaustive-deps
   const folks = useMemo(() => people(s.expenses, s.ledger), [s.expenses, s.ledger]);
   const owe = peopleTotals(folks);
@@ -57,7 +61,7 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
   const cards = s.accounts.filter((a) => a.kind === "card");
   const unlinked = unlinkedCardExpenses(s);
   // This month against the same days of last month.
-  const stats = useMemo(() => monthStats(s.expenses, now, now), [s.expenses]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stats = useMemo(() => monthStats(s.expenses, now, now, bills), [s.expenses, bills]); // eslint-disable-line react-hooks/exhaustive-deps
   const prevStats = useMemo(() => monthStats(s.expenses, addMonths(now, -1), now), [s.expenses]); // eslint-disable-line react-hooks/exhaustive-deps
   const sameDays = Math.min(stats.elapsed, prevStats.days);
   const prevSame = sameDays > 0 ? cumulative(prevStats.daily)[sameDays - 1] : 0;
@@ -123,6 +127,13 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
   const upcomingTotal = upcoming.reduce((t, u) => t + u.amount, 0);
 
   const pending = s.expenses.filter((e) => e.pending).length;
+  const missed = missedDues(s).length;
+  const [missedOpen, setMissedOpen] = useState(false);
+  const [howOpen, setHowOpen] = useState(false);
+  // Safe to spend used to ignore bills still to come. Say once why the figure is lower.
+  const [heldSeen, setHeldSeen] = useState(() => { try { return localStorage.getItem(HELD_SEEN) !== null; } catch { return true; } });
+  const markHeldSeen = () => { try { localStorage.setItem(HELD_SEEN, "1"); } catch { /* storage blocked */ } setHeldSeen(true); };
+  const explainHeld = snap.hasBudget && snap.due > 0 && !heldSeen;
   const backupDays = backupOverdueDays(s);
   const hour = now.getHours();
   const loggedToday = month.some((e) => new Date(e.occurredAt).toDateString() === now.toDateString());
@@ -130,6 +141,8 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
 
   return (
     <div className="page dash">
+      <SafeToSpendSheet open={howOpen} onClose={() => setHowOpen(false)} onSettings={onSettings} />
+      <MissedSheet open={missedOpen} onClose={() => setMissedOpen(false)} />
       <header className="page-head">
         <div className="col">
           <span className="eyebrow">{greeting(hour)}</span>
@@ -142,7 +155,7 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
       </header>
 
       <div className="dash-side col gap16">
-      <section className="hero dash-hero" role="button" tabIndex={0} onClick={onRecap} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onRecap(); } }}
+      <section className="hero dash-hero" role="button" tabIndex={0} onClick={onRecap} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onRecap(); } }}
         aria-label="This month so far. Opens the month recap">
         <div className="row between" style={{ alignItems: "flex-start", gap: 12 }}>
           <div className="col gap4">
@@ -153,13 +166,21 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
         </div>
         <TallyMarks days={days} today={dayOfMonth(now)} />
         {snap.hasBudget ? (
+          <>
           <div className="stats">
             <div className="col"><span>{snap.left >= 0 ? t("Left this month") : t("Over budget")}</span><span className="num">{formatMoney(Math.abs(snap.left))}</span></div>
             <div className="col"><span>{t("Days left")}</span><span className="num">{snap.daysLeft}</span></div>
             <div className="col"><span>{t("Spent today")}</span><span className="num">{formatMoney(snap.spentToday)}</span></div>
           </div>
+            <button className="hero-how" onClick={(e) => { e.stopPropagation(); setHowOpen(true); }}>
+              <span>{snap.shortBy > 0 ? t("Spending and bills go {amount} past this month's budget.", { amount: formatMoney(snap.shortBy) })
+                : snap.limitedByMoney ? t("Limited to what's free in your accounts.")
+                : snap.due > 0 ? t("{amount} held back for bills still to come.", { amount: formatMoney(snap.due) }) : null}</span>
+              <span className="hero-how-link">{t("How is this calculated?")}</span>
+            </button>
+          </>
         ) : (
-          <button className="btn" onClick={(e) => { e.stopPropagation(); onSettings(); }}>{t("Set a monthly budget to see what's safe each day")}</button>
+          <button className="btn" style={{ whiteSpace: "normal" }} onClick={(e) => { e.stopPropagation(); onSettings(); }}>{t("Set a monthly budget to see what's safe each day")}</button>
         )}
       </section>
 
@@ -171,7 +192,7 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
         </div>
       </section>
 
-      {(pending > 0 || backupDays !== null || offerRecap || (!loggedToday && hour >= 19 && month.length > 0)) && (
+      {(pending > 0 || explainHeld || missed > 0 || backupDays !== null || offerRecap || (!loggedToday && hour >= 19 && month.length > 0)) && (
         <div className="col gap8 dash-banners">
           {offerRecap && (
             <div className="banner info recap-banner">
@@ -181,6 +202,22 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
               </button>
               <button className="icon-btn" aria-label={t("Dismiss")} onClick={markRecapSeen}><Icon name="close" size={16} /></button>
             </div>
+          )}
+          {explainHeld && (
+            <div className="banner info">
+              <Icon name="info" size={20} />
+              <button className="grow" onClick={() => { markHeldSeen(); setHowOpen(true); }}>
+                {t("Safe to spend now holds back {amount} for bills still to come, so it's lower than before.", { amount: formatMoney(snap.due) })}
+              </button>
+              <button className="icon-btn" aria-label={t("Dismiss")} onClick={markHeldSeen}><Icon name="close" size={16} /></button>
+            </div>
+          )}
+          {missed > 0 && (
+            <button className="banner" onClick={() => setMissedOpen(true)}>
+              <Icon name="repeat" size={20} />
+              <span className="grow">{missed === 1 ? t("1 repeating entry came due while you were away") : t("{n} repeating entries came due while you were away", { n: missed })}</span>
+              <Icon name="next" size={16} />
+            </button>
           )}
           {pending > 0 && (
             <button className="banner" onClick={onInbox}>

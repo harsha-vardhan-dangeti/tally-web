@@ -1,3 +1,4 @@
+import { dueInPeriod } from "./schedule";
 import type { Category } from "./categories";
 
 /**
@@ -99,11 +100,11 @@ export function detectRecurring(charges: ChargeLike[], opts: { now?: number; ign
 
     const last = dated[dated.length - 1];
     const prev = dated[dated.length - 2];
-    const day = Math.min(Math.round(median(dated.map((c) => new Date(c.occurredAt).getDate()))), 28);
+    const day = Math.round(median(dated.map((c) => new Date(c.occurredAt).getDate())));
     // Monthly charges land on the same day of the month, not every 30.4 days.
     const lastDate = new Date(last.occurredAt);
     const nextAt = fit.cadence === "monthly"
-      ? new Date(lastDate.getFullYear(), lastDate.getMonth() + 1, day, 12).getTime()
+      ? dueInPeriod({ day }, new Date(lastDate.getFullYear(), lastDate.getMonth() + 1, 1)).getTime()
       : last.occurredAt + fit.days * DAY;
     found.push({
       key,

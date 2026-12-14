@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { useTally } from "../data/store";
+import { billsIn, useTally } from "../data/store";
+import { budgetFor } from "../core/safeToSpend";
 import { addMonths, monthLabel, monthRange } from "../core/budget";
 import { categoryMeta } from "../core/categories";
 import { compactMoney, formatMoney } from "../core/money";
@@ -24,12 +25,13 @@ export function MonthDetail() {
   const now = new Date();
   const month = addMonths(now, offset);
   const prevMonth = addMonths(month, -1);
-  const budget = s.settings.monthlyBudget;
+  const budget = budgetFor(s.settings, month);
   const income = s.settings.monthlyIncome;
 
   const a = useMemo(() => {
     const [start, end] = monthRange(month);
-    const stats = monthStats(s.expenses, month, now);
+    const bills = billsIn(s, now);
+    const stats = monthStats(s.expenses, month, now, bills);
     const prev = monthStats(s.expenses, prevMonth, now);
     const lastDay = new Date(stats.month.getFullYear(), stats.month.getMonth(), stats.month.getDate() + stats.days - 1);
     // Payment colours follow the account across months: slots go by all-time spend, not this month's rank.
@@ -45,9 +47,9 @@ export function MonthDetail() {
         const slot = order.indexOf(p.account);
         return { ...p, color: p.account !== "Other" && slot >= 0 && slot < 4 ? PAYMENT_COLORS[slot] : "var(--viz-muted)" };
       }),
-      notes: insights(s.expenses, month, now, budget, s.budgets),
+      notes: insights(s.expenses, month, now, budget, s.budgets, bills),
     };
-  }, [s.expenses, s.budgets, offset, budget]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [s.expenses, s.budgets, s.bills, s.loans, s.settings, offset, budget]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { stats, prev } = a;
   const monthName = monthLabel(month);

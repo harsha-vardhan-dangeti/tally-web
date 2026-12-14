@@ -2,7 +2,7 @@
  * Anonymous usage counts, crash reports and feedback, sent to /api/collect.
  *
  * Usage events say only that something happened ("expense_added", source "smart"): never amounts,
- * names, notes or merchants. The device ID is a random value made in this browser and isn't tied
+ * names, notes or merchants. Crash reports say the kind of error and where in the code. The device ID is a random value made in this browser and isn't tied
  * to the Google account. People can turn usage and crash reports off in Settings; browsers that
  * send Global Privacy Control start with them off. Feedback is sent only when someone writes it.
  */
@@ -80,15 +80,24 @@ export function track(event: EventName, props: Props = {}) {
 
 const reported = new Set<string>();
 
-/** Sends a crash or unexpected error, once per message per visit and at most 10 a visit. */
+/**
+ * What a crash report says: the kind of error and the places in Tally's code it went through. An
+ * error's message can quote what someone typed, so it's never sent (api/collect.ts drops it too).
+ */
+export function describeError(error: unknown, origin: string): { message: string; stack: string } {
+  const err = error instanceof Error ? error : null;
+  const places = (err?.stack ?? "").split("\n").map((line) => /(https?:\/\/[^/\s]+)(\/[\w./-]+:\d+:\d+)\)?$/.exec(line.trim()))
+    .filter((m) => m !== null && m[1] === origin).map((m) => m![2]);
+  return { message: err && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : "Error", stack: places.slice(0, 30).join("\n") };
+}
+
+/** Sends a crash or unexpected error, once per place per visit and at most 10 a visit. */
 export function reportError(error: unknown) {
   if (!enabled() || !usageAllowed()) return;
-  const err = error instanceof Error ? error : new Error(typeof error === "string" ? error : "Unknown error");
-  const message = (err.message || err.name || "Error").slice(0, 500);
-  if (reported.has(message) || reported.size >= 10) return;
-  reported.add(message);
-  // Strip the site's address from stack frames: shorter, and the same across deployments.
-  const stack = (err.stack ?? "").replaceAll(location.origin, "").slice(0, 4000);
+  const { message, stack } = describeError(error, location.origin);
+  const seen = `${message} ${stack.split("\n")[0]}`;
+  if (reported.has(seen) || reported.size >= 10) return;
+  reported.add(seen);
   void send({ device: device(), release: RELEASE, error: { message, stack, path: where(), userAgent: navigator.userAgent.slice(0, 300) } }, false);
 }
 

@@ -24,12 +24,17 @@ Don't open a public issue for anything that could expose someone's data.
 - **Only Tally's own code runs on Tally's pages.** The Content Security Policy allows scripts from
   this site only. The receipt reader (Tesseract), PDF reader and spreadsheet reader are all served
   from Tally's own build, never a CDN.
+- **Crash reports carry no words.** They say the kind of error and the places in the code. An error's
+  message can quote what someone typed, so `describeError` never sends it and `api/collect.ts` drops
+  it from older versions.
+- **Files are checked.** Imports have size and row limits, every field in a backup is checked, and CSV
+  text that a spreadsheet would run as a formula is made plain (`core/csv.ts`).
 - **Text is never treated as HTML.** Everything goes through React or `textContent`.
 
 ## Rules every change keeps
 
 Each rule is checked automatically. `npm test` runs `scripts/security.test.ts`, and
-`npm run build` runs `scripts/check-build.mjs`, which stops a Vercel deploy when it fails.
+`npm run build` runs the tests and `scripts/check-build.mjs`. Either stops a Vercel deploy when it fails.
 
 | Rule | Checked by |
 | --- | --- |
@@ -44,6 +49,9 @@ Each rule is checked automatically. `npm test` runs `scripts/security.test.ts`, 
 | Every API function that uses the secret key either verifies the caller's token, or checks the origin, limits the body size and rate-limits. Responses are `no-store`. | test |
 | Account deletion signs out every device before deleting the user. | test |
 | Every table has RLS on and no `anon` access. Every policy is `to authenticated` and checks `auth.uid() = user_id`. Updates also have `with check`. No `auth.role()` or `user_metadata`. | test |
+| One person can't read, change, delete, add to or take over another's records, and no browser can reach the usage, crash or feedback tables. Tried with two accounts against the real migrations. | test (`scripts/database.test.ts`) |
+| Crash reports never contain an error's message. | test |
+| Exported CSV never contains a live formula. | test |
 | No `security definer` functions. Every function's `EXECUTE` is revoked from `public`. Views use `security_invoker = true`. | test |
 | Dependencies are pinned to exact versions. Tarball dependencies carry a lockfile hash. | test |
 | No high-severity advisories in production dependencies. | CI (`npm run audit:deps`) |
@@ -95,8 +103,12 @@ These live in dashboards, not the repository. Check them after any change to sig
 
 ## Known gaps
 
-- **Data on a shared device.** Records in IndexedDB aren't encrypted, and there's no app lock.
-  Anyone using the same browser profile can open Tally.
+[The threat model](docs/threat-model.md) has the full list, with the reasons behind it.
+
+- **Data on a shared device.** Records in IndexedDB aren't encrypted. The Face ID / Touch ID lock in
+  Settings is off by default and only hides the screen: anyone using the same browser profile can
+  still read the stored data with developer tools. Ordinary backups aren't encrypted either; **Back up
+  with a password** is.
 - **No storage quota per person.** A signed-in account can keep pushing records until the database
   is full. Turning off the Email provider (above) means only Google accounts can sign in, which
   limits this.

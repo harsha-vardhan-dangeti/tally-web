@@ -106,6 +106,12 @@ describe("topMerchants and paymentSplit", () => {
 describe("insights", () => {
   it("warns when the month is on pace to go over budget and says what to keep to", () => {
     const list = Array.from({ length: 24 }, (_, i) => ex(at(2026, 10, i + 1), 300_000));
+    const bills = { paidIds: new Set(["rent"]), due: 0, reserve: 0 };
+    const rent = [...list, { ...list[0], id: "rent", amount: 3_100_000, category: "bills" as const, occurredAt: new Date(2026, 9, 2).getTime() }];
+    // Rent once, not once a day: the rest of the spending sets the pace.
+    expect(monthStats(rent, now, now, bills).projected).toBe(monthStats(list, now, now).projected! + 3_100_000);
+    expect(monthStats(list, now, now, { ...bills, due: 500_000 }).projected).toBe(monthStats(list, now, now).projected! + 500_000);
+    expect(insights(rent, now, now, 7_000_000, [], bills)[0].detail).toContain("plus ₹31,000 of bills");
     const [first] = insights(list, now, now, 7_000_000, []);
     expect(first.tone).toBe("warn");
     expect(first.title).toBe("On pace to go ₹23,000 over budget");

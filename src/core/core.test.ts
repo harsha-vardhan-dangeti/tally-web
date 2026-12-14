@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compactMoney, formatMoney, parsePaise } from "./money";
-import { crossedThreshold, monthKey, snapshot } from "./budget";
+import { crossedThreshold, monthKey } from "./budget";
+import { snapshot } from "./safeToSpend";
 import { parseExpense, parseLines } from "./smartParser";
 import { parseReceipt } from "./receiptParser";
 import { categoryMeta, guessCategory, pickableCategories, resolveCategories, setCategoryDefs, toCategory } from "./categories";

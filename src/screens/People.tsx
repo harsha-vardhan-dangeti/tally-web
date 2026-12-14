@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { fileTooBig } from "../core/limits";
 import {
   accountNamed, deleteLedgerEntry, importSplitwise, likelyAccount, removeSplitwise, saveLedgerEntry, setSettings, showToast, uid, unlinkedLedger, useTally,
 } from "../data/store";
@@ -406,6 +407,8 @@ export function SplitwiseSheet({ open, known, onClose }: { open: boolean; known:
   }
 
   const choose = async (f: File) => {
+    const large = fileTooBig(f, "export");
+    if (large) { setFile(null); setError(large); return; }
     const parsed = parseSplitwise(await f.text());
     if (!parsed) { setFile(null); setError(t("This doesn't look like a Splitwise export. In Splitwise, open the group, then Settings → Export as spreadsheet.")); return; }
     setError("");

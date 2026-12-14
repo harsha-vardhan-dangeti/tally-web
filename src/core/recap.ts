@@ -3,7 +3,7 @@ import { myShareOf } from "./smartParser";
 
 /** The numbers on a month's shareable recap card. Pure: give it the month's expenses. */
 
-export interface RecapExpense { amount: number; splitWays: number; myShare?: number; category: string; occurredAt: number; pending: boolean; exclude: boolean }
+export interface RecapExpense { amount: number; splitWays: number; myShare?: number; paidBy?: string; category: string; occurredAt: number; pending: boolean; exclude: boolean }
 export interface RecapCategory { id: string; amount: number; share: number }
 export interface RecapData {
   month: Date;

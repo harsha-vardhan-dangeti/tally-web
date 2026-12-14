@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
-import { addExpense, deleteExpense, isGenericCard, resolveAccount, setSettings, showToast, useTally } from "../data/store";
+import { addExpense, deleteExpense, setSettings, showToast, useTally } from "../data/store";
+import { draftFrom, saveDrafts, type Draft } from "../data/smartAdd";
 import { AccountHint, AccountSelect } from "../ui/AccountSelect";
 import { categoryMeta, pickableCategories, type Category } from "../core/categories";
-import { evaluate, formatMoney } from "../core/money";
-import { parseLines, yourShare } from "../core/smartParser";
+import { currencySymbol, evaluate, formatMoney, parsePaise } from "../core/money";
+import { fileTooBig } from "../core/limits";
+import { parseExpense, yourShare } from "../core/smartParser";
 import { parseReceipt } from "../core/receiptParser";
 import { CategoryIcon, Icon } from "../ui/icons";
-import { Sheet } from "../ui/components";
+import { Field, Sheet } from "../ui/components";
+import { CategorySelect } from "../ui/CategorySelect";
 import { t } from "../i18n";
 import { CategoryEditor } from "./Categories";
 
@@ -186,47 +189,42 @@ export function SmartAdd({ open, onClose }: { open: boolean; onClose: () => void
   const [scanning, setScanning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (open) { setText(""); setError(null); } }, [open]);
+  useEffect(() => { if (open) { setText(""); setError(null); setFixes({}); setEditing(null); } }, [open]);
 
-  const parsed = useMemo(() => parseLines(text), [text]);
-  // A subcategory named in the text ("coffee 180" with Food → Coffee) is picked for the expense.
-  const subFor = (category: string, words: string) =>
-    (s.settings.subcategories[category] ?? []).find((x) => new RegExp(`\\b${x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(words));
-
-  // An account named in the text is the one it was paid with: its full name ("450 swiggy hdfc
-  // regalia"), or with "card" its first word when only one card starts with it ("swiggy hdfc card").
-  const accountIn = (p: (typeof parsed)[number]) => {
-    const merchant = p.merchant ?? "";
-    if (p.account && !isGenericCard(p.account, s)) return { account: p.account, note: p.note, merchant };
-    const pool = s.accounts.filter((a) => (p.account ? a.kind === "card" : true));
-    const words = `${p.note} ${merchant}`;
-    const word = (w: string) => new RegExp(`\\b${w.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-    const first = (name: string) => name.trim().split(/\s+/)[0];
-    const full = pool.filter((a) => word(a.name).test(words));
-    // Only when the text says "card": "500 amazon" is a purchase, not the Amazon Pay card.
-    const byFirst = p.account ? pool.filter((a) => first(a.name).length >= 3 && word(first(a.name)).test(words)) : [];
-    const hit = full.length === 1 ? { a: full[0], re: word(full[0].name) } : byFirst.length === 1 ? { a: byFirst[0], re: word(first(byFirst[0].name)) } : null;
-    if (!hit) return { account: p.account, note: p.note, merchant };
-    return { account: hit.a.name, note: p.note.replace(hit.re, " ").replace(/\s+/g, " ").trim(), merchant: merchant.replace(hit.re, "").trim() ? merchant : "" };
-  };
+  // Corrections belong to the line they were made on, so typing another line keeps them.
+  const [fixes, setFixes] = useState<Record<string, Partial<Draft>>>({});
+  const [editing, setEditing] = useState<string | null>(null);
+  const { rows, skipped } = useMemo(() => {
+    const seen = new Map<string, number>();
+    const rows: { key: string; draft: Draft }[] = [], skipped: string[] = [];
+    for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+      const n = (seen.get(line) ?? 0) + 1;
+      seen.set(line, n);
+      const p = parseExpense(line);
+      if (p) rows.push({ key: `${line}#${n}`, draft: draftFrom(p, s) });
+      else skipped.push(line);
+    }
+    return { rows, skipped };
+  }, [text, s]);
+  const drafts = rows.map((r) => ({ key: r.key, draft: { ...r.draft, ...fixes[r.key] } }));
+  const fix = (key: string, patch: Partial<Draft>) => setFixes((f) => ({ ...f, [key]: { ...f[key], ...patch } }));
+  const asking = drafts.some((d) => d.draft.unsure.length > 0);
+  const ready = drafts.length > 0 && !asking && drafts.every((d) => d.draft.amount > 0);
 
   const save = () => {
-    const ids: string[] = [];
-    for (const p of parsed) {
-      const paid = accountIn(p);
-      ids.push(addExpense({
-        amount: p.amount, category: p.category, merchant: paid.merchant, note: paid.note, account: paid.account ?? undefined,
-        occurredAt: p.date.getTime(), source: "smart", splitWays: p.splitWays, splitWith: p.splitWith.join(", "),
-        tags: p.tags, sub: subFor(p.category, `${p.note} ${p.merchant ?? ""}`),
-      }).id);
-    }
-    const total = parsed.reduce((t, p) => t + yourShare(p.amount, p.splitWays), 0);
-    showToast(`Logged ${parsed.length} · ${formatMoney(total)} your share`, () => ids.forEach((id) => deleteExpense(id, false)));
+    if (!ready) return;
+    const list = drafts.map((d) => d.draft);
+    const undo = saveDrafts(list);
+    const spent = list.filter((d) => d.kind === "expense").reduce((sum, d) => sum + yourShare(d.amount, d.splitWays), 0);
+    const came = list.filter((d) => d.kind === "income").reduce((sum, d) => sum + d.amount, 0);
+    showToast([t("Saved {n}", { n: list.length }), spent ? t("{amount} your share", { amount: formatMoney(spent) }) : "", came ? t("{amount} came in", { amount: formatMoney(came) }) : ""].filter(Boolean).join(" · "), undo);
     onClose();
   };
 
   const scan = async (file: File) => {
-    setError(null);
+    const large = fileTooBig(file, "photo");
+    setError(large);
+    if (large) return;
     setScanning("Loading text reader…");
     try {
       // Tesseract runs in the browser (WebAssembly); the image never leaves the device.
@@ -253,9 +251,9 @@ export function SmartAdd({ open, onClose }: { open: boolean; onClose: () => void
   return (
     <Sheet open={open} onClose={onClose} title={t("Smart add")}>
       <label className="field">
-        <span>{t("Write it how you'd say it — one expense per line")}</span>
+        <span>{t("Write it how you'd say it, one per line")}</span>
         <textarea rows={4} autoFocus value={text} onChange={(e) => setText(e.target.value)}
-          placeholder={"lunch 350 at chutneys, split with arjun\nauto 120\ngroceries 850 card"} />
+          placeholder={"lunch 350 at chutneys, split with arjun\nauto 120\nsalary 85k credited"} />
       </label>
       <p className="t-muted tiny" style={{ margin: 0 }}>{t("Tip: tap the microphone on your phone's keyboard to dictate instead of typing.")}</p>
 
@@ -268,39 +266,108 @@ export function SmartAdd({ open, onClose }: { open: boolean; onClose: () => void
       </div>
       {error && <p className="small" style={{ color: "var(--danger)", margin: 0 }}>{error}</p>}
 
-      {parsed.length > 0 && (
+      {drafts.length > 0 && (
         <div className="card flush divided" style={{ background: "var(--surface-2)" }}>
-          {parsed.map((p, i) => (
-            <div key={i} className="col gap8" style={{ padding: 14 }}>
-              <div className="row gap12">
-                <CategoryIcon category={p.category} size={32} />
-                <span className="grow t-strong ellipsis">{p.merchant ?? (p.note || categoryMeta(p.category).title)}</span>
-                <span className="t-strong num">{formatMoney(p.amount, { showPaise: true })}</span>
-              </div>
-              <div className="row gap4 wrap">
-                <span className="tag">{categoryMeta(p.category).title}</span>
-                {p.merchant && p.note && <span className="tag">{p.note}</span>}
-                <span className="tag">{sameDayLabel(p.date)}</span>
-                <span className="tag">{resolveAccount(accountIn(p).account ?? s.settings.defaultAccount, s)}</span>
-                {subFor(p.category, `${p.note} ${p.merchant ?? ""}`) && <span className="tag">{subFor(p.category, `${p.note} ${p.merchant ?? ""}`)}</span>}
-                {p.tags.map((x) => <span key={x} className="tag">#{x}</span>)}
-                {p.splitWays > 1 && (
-                  <span className="tag accent">
-                    Split {p.splitWith.length ? "with " + p.splitWith.join(", ") : p.splitWays + " ways"} · you {formatMoney(yourShare(p.amount, p.splitWays))}
-                  </span>
-                )}
-              </div>
-            </div>
+          {drafts.map(({ key, draft }) => (
+            <SmartRow key={key} draft={draft} open={editing === key} onToggle={() => setEditing(editing === key ? null : key)} onFix={(patch) => fix(key, patch)} />
           ))}
         </div>
       )}
-      {text && parsed.length === 0 && <p className="t-muted small" style={{ margin: 0 }}>Add an amount, like “auto 120”.</p>}
+      {skipped.map((line, i) => (
+        <p key={i} className="small" style={{ margin: 0, color: "var(--warn)" }}>{t("No amount in “{line}”. Add one, like “auto 120”.", { line: line.length > 40 ? `${line.slice(0, 40)}…` : line })}</p>
+      ))}
 
-      <button className="btn primary block" disabled={!parsed.length} onClick={save}>
-        {parsed.length > 1 ? t("Log {n} expenses", { n: parsed.length }) : t("Log expense")}
+      <button className="btn primary block" disabled={!ready} onClick={save}>
+        {asking ? t("Answer the question above")
+          : drafts.length > 1 ? (drafts.every((d) => d.draft.kind === "expense") ? t("Log {n} expenses", { n: drafts.length }) : t("Save {n}", { n: drafts.length }))
+          : drafts[0]?.draft.kind === "income" ? t("Save income") : t("Log expense")}
       </button>
       <p className="t-muted tiny" style={{ margin: 0 }}>{t("Understood in your browser. Nothing you type is sent anywhere.")}</p>
     </Sheet>
+  );
+}
+
+/** One line as Tally understood it. Asks what it can't tell, and opens to correct the rest. */
+function SmartRow({ draft: d, open, onToggle, onFix }: { draft: Draft; open: boolean; onToggle: () => void; onFix: (patch: Partial<Draft>) => void }) {
+  const income = d.kind === "income";
+  const title = d.name || (income ? t("Income") : categoryMeta(d.category).title);
+  const [amount, setAmount] = useState("");
+  useEffect(() => { if (open) setAmount(String(d.amount / 100)); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const answered = (what: Draft["unsure"][number]) => d.unsure.filter((u) => u !== what);
+  const pick = (value: number) => onFix({ amount: value, unsure: answered("amount") });
+  const direction = (kind: Draft["kind"]) => onFix({ kind, unsure: answered("kind") });
+  const together = d.choices.reduce((sum, c) => sum + c, 0);
+  return (
+    <div className="col gap8" style={{ padding: 14 }}>
+      <div className="row gap12">
+        {income ? <span className="cat-icon income-icon" style={{ width: 32, height: 32 }}><Icon name="download" size={16} /></span> : <CategoryIcon category={d.category} size={32} />}
+        <span className="grow t-strong ellipsis">{title}</span>
+        <span className={`t-strong num${income ? " in" : ""}`}>{income ? "+" : ""}{formatMoney(d.amount, { showPaise: true })}</span>
+        <button className="btn ghost small-btn" aria-expanded={open} aria-label={open ? t("Done") : t("Edit {name}", { name: title })} onClick={onToggle}>{open ? t("Done") : t("Edit")}</button>
+      </div>
+
+      {d.unsure.includes("amount") && (
+        <div className="col gap8" role="group" aria-label={t("Which is the amount?")}>
+          <span className="small t-strong">{t("Which is the amount?")}</span>
+          <div className="row gap8 wrap">
+            {d.choices.map((c) => <button key={c} className="chip" onClick={() => pick(c)}>{formatMoney(c, { showPaise: true })}</button>)}
+            {d.choices.length > 1 && <button className="chip" onClick={() => pick(together)}>{t("{amount} together", { amount: formatMoney(together, { showPaise: true }) })}</button>}
+          </div>
+        </div>
+      )}
+      {d.unsure.includes("kind") && (
+        <div className="col gap8" role="group" aria-label={t("Did you spend this, or did it come in?")}>
+          <span className="small t-strong">{t("Did you spend this, or did it come in?")}</span>
+          <div className="row gap8 wrap">
+            <button className="chip" onClick={() => direction("expense")}>{t("I spent it")}</button>
+            <button className="chip" onClick={() => direction("income")}>{t("It came in")}</button>
+          </div>
+        </div>
+      )}
+
+      {open ? (
+        <div className="col gap8">
+          <div className="view-switch" role="group" aria-label={t("What are you adding?")}>
+            <button aria-pressed={!income} onClick={() => direction("expense")}>{t("Expense")}</button>
+            <button aria-pressed={income} onClick={() => direction("income")}>{t("Income")}</button>
+          </div>
+          <div className="row gap8">
+            <Field label={`${t("Amount")} (${currencySymbol()})`}>
+              <input type="text" inputMode="decimal" value={amount} onChange={(e) => { setAmount(e.target.value); pick(parsePaise(e.target.value) ?? 0); }} />
+            </Field>
+            <Field label={t("Date")}>
+              <input type="date" value={toLocalInput(d.date)} max={toLocalInput(new Date())} onChange={(e) => {
+                if (!e.target.value) return;
+                const [y, m, day] = e.target.value.split("-").map(Number);
+                onFix({ date: new Date(y, m - 1, day, d.date.getHours(), d.date.getMinutes()) });
+              }} />
+            </Field>
+          </div>
+          <Field label={income ? t("From") : t("Merchant or note")}><input type="text" value={d.name} onChange={(e) => onFix({ name: e.target.value })} /></Field>
+          {!income && <CategorySelect label={t("Category")} value={d.category} onChange={(category) => onFix({ category, sub: undefined })} />}
+          <AccountSelect label={income ? t("Received in") : t("Paid from")} value={d.account} onChange={(account) => onFix({ account })} />
+        </div>
+      ) : (
+        <div className="row gap4 wrap">
+          <span className="tag">{income ? (d.paysBack ? t("Pays you back") : t("Income")) : categoryMeta(d.category).title}</span>
+          {d.note && <span className="tag">{d.note}</span>}
+          <span className="tag">{sameDayLabel(d.date)}</span>
+          <span className="tag">{d.account}</span>
+          {!income && d.sub && <span className="tag">{d.sub}</span>}
+          {!income && d.tags.map((x) => <span key={x} className="tag">#{x}</span>)}
+          {!income && d.splitWays > 1 && (
+            <span className="tag accent">
+              Split {d.splitWith.length ? "with " + d.splitWith.join(", ") : d.splitWays + " ways"} · you {formatMoney(yourShare(d.amount, d.splitWays))}
+            </span>
+          )}
+        </div>
+      )}
+      {income && d.paysBack && (
+        <button className="btn ghost small-btn" style={{ alignSelf: "flex-start" }} onClick={() => onFix({ paysBack: undefined })}>
+          {t("{name} isn't paying me back. Save it as income", { name: d.paysBack })}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -309,5 +376,5 @@ function sameDayLabel(d: Date) {
   if (d.toDateString() === now.toDateString()) return "Today";
   const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" as const } : {}) });
 }

@@ -126,6 +126,9 @@ export function evaluate(expr: string): number | null {
 /** True when the text is a sum rather than a single number, so the field can show the result. */
 export const isSum = (input: string) => /\d\s*[-+*/×xX÷−]\s*[\d(]/.test(input.replace(/,/g, ""));
 
+/** The largest single amount, in minor units: ten thousand crore. Hundreds of them still add up exactly. */
+export const MAX_AMOUNT = 10_000_000_000_000;
+
 /**
  * Parses "350", "1,250.50", "₹ 99", "$12", "AED 40", "1.5k" — and sums like "250+120" — into
  * minor units; null if invalid or not positive.
@@ -135,7 +138,7 @@ export function parsePaise(input: string): number | null {
     const v = evaluate(input.toLowerCase().replace(SYMBOLS, "").replace(CODES, "").replace(/,/g, ""));
     if (v === null) return null;
     const p = Math.round(v * 100);
-    return p > 0 ? p : null;
+    return p > 0 && p <= MAX_AMOUNT ? p : null;
   }
   let cleaned = input
     .toLowerCase()
@@ -150,7 +153,7 @@ export function parsePaise(input: string): number | null {
   }
   if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
   const value = Math.round(parseFloat(cleaned) * multiplier * 100);
-  return value > 0 ? value : null;
+  return value > 0 && value <= MAX_AMOUNT ? value : null;
 }
 
 export const rupees = (paise: number) => paise / 100;

@@ -1,22 +1,25 @@
 import { useSyncExternalStore } from "react";
-import { db, type StoreName } from "./db";
+import { db, type StoreName, type Write } from "./db";
+import { toChange, type Change, type LocalRecord } from "./syncCore";
 import { categoryMeta, guessCategory, isCategory, setCategoryDefs, toCategory, type Category, type CategoryDef } from "../core/categories";
 import { matchRule, sanitizeRules, setRules, type Rule } from "../core/rules";
 import { detectRecurring, merchantKey, type RecurringCharge } from "../core/recurring";
 import type { ColumnMap } from "../core/statement";
 import {
-  crossedThreshold, monthKey, monthRange, periodBounds, sameDay, setMonthStartDay, snapshot, type BudgetPeriod, type BudgetSnapshot,
+  crossedThreshold, monthKey, monthRange, periodBounds, sameDay, setMonthStartDay, type BudgetPeriod,
 } from "../core/budget";
-import { dueInPeriod, nextDueDate, periodKey, type Every } from "../core/schedule";
+import { budgetFor, readBudgetHistory, rememberBudget, safeToSpend, type BudgetFrom, type BudgetSnapshot } from "../core/safeToSpend";
+import { dueForKey, dueInPeriod, duesBetween, duesSince, lastPeriodKey, nextDueDate, periodKey, type Every, type Repeat } from "../core/schedule";
 import { cardBill, cardCycle, cardPeriods, cardUsage, type CardBill, type CardUsage } from "../core/cards";
 import { dueDate as emiDate } from "../core/loans";
-import { formatMoney, isCurrency, setCurrency } from "../core/money";
+import { csvLine } from "../core/csv";
+import { formatMoney, isCurrency, MAX_AMOUNT, setCurrency } from "../core/money";
 import { myShareOf } from "../core/smartParser";
 import type { PlannedRow } from "../core/splitwise";
-import { emiFor, loanStatus, dueDate, type LoanTerms } from "../core/loans";
+import { emiFor, emisSince, loanStatus, dueDate, type LoanTerms } from "../core/loans";
 import { personKey, type LedgerKind } from "../core/people";
 import { allocateSettlement } from "../core/groups";
-import { isLang, setLanguage, type Lang } from "../i18n";
+import { isLang, setLanguage, t, type Lang } from "../i18n";
 import { track } from "./telemetry";
 import { parseBackup, type Backup } from "./backup";
 
@@ -77,6 +80,8 @@ export interface Bill {
   every?: Every;
   weekday?: number;
   month?: number;
+  /** Periods that went by while Tally was closed, waiting for the person to confirm them (see missedDues). */
+  missed?: string[];
   /** When it was cancelled: no payments are due after this, and it's out of reminders and totals. */
   cancelledAt?: number;
 }
@@ -103,6 +108,10 @@ export interface Account {
   /** Credit cards: the account that pays the bill, and whether Tally records that payment on the due date. */
   payFrom?: string;
   autoPay?: boolean;
+  /** When auto-pay was switched on: bills due before then weren't Tally's to pay. */
+  autoPaySince?: number;
+  /** Due date of the last bill that paid itself ("2026-12-2"), so deleting that payment doesn't bring it back. */
+  autoPaid?: string;
   /**
    * Investments: money put in so far, as of `investedAt`. Transfers in (like each SIP) add to it and
    * transfers out take from it, so returns are the balance (its value) minus what went in.
@@ -113,6 +122,8 @@ export interface Account {
 /** A transfer that repeats every month on `day`, like a SIP. */
 export interface ScheduledTransfer {
   id: string; fromId: string; toId: string; amount: number; day: number; note: string; lastLoggedMonth: string;
+  /** See Bill.missed. */
+  missed?: string[];
 }
 export interface Goal { id: string; name: string; target: number; saved: number; deadline: number | null }
 /** Money moved between two of the user's accounts. Not spending: it only changes the two balances. */
@@ -133,11 +144,13 @@ export interface RecurringIncome {
   id: string;
   source: string;
   amount: number; // paise
-  day: number; // 1–28
+  day: number; // 1–31; shorter months use their last day
   account: string;
   note: string;
   autoLog: boolean;
   lastLoggedMonth: string;
+  /** See Bill.missed. */
+  missed?: string[];
 }
 /** Money received on a given day: salary, a refund, freelance work. */
 export interface Income {
@@ -183,6 +196,8 @@ export interface Loan extends LoanTerms {
   autoLog: boolean;
   /** "2026-11": the last month whose EMI was added to expenses. */
   lastLoggedMonth: string;
+  /** See Bill.missed. */
+  missed?: string[];
   createdAt: number;
   /** A credit card purchase converted to EMI: the expense it came from. */
   fromExpense?: string;
@@ -191,6 +206,10 @@ export interface Loan extends LoanTerms {
 export interface Settings {
   onboarded: boolean;
   monthlyBudget: number;
+  /** The budgets of earlier months, so changing it doesn't rewrite them. Absent if it never changed. */
+  budgetHistory?: BudgetFrom[];
+  /** Kept aside every month, so it isn't part of safe to spend (paise). */
+  reserve?: number;
   monthlyIncome: number;
   defaultAccount: string;
   lockCredentialId: string | null;
@@ -243,7 +262,17 @@ export interface State {
   settings: Settings;
   /** When the last restore replaced this device's data; that data can be put back until the next restore. */
   restorePointAt: number | null;
+  /** Changes the browser refused to save. They aren't in the lists above, so the totals are what's really saved. */
+  unsaved: Unsaved[];
+  /** The last refusal was for lack of space. */
+  storageFull: boolean;
+  /** Why the saved data couldn't be opened, while it can't be. */
+  problem: StorageProblem | null;
 }
+/** `before`: for settings, what was saved when the change was made, so only what changed is tried again. */
+export interface Unsaved { id: string; write: Write; at: number | null; before?: Settings }
+/** "blocked": the browser doesn't let Tally store anything. "outdated": a newer Tally saved this data. */
+export type StorageProblem = "blocked" | "outdated";
 
 const DEFAULT_SETTINGS: Settings = {
   onboarded: false, monthlyBudget: 0, monthlyIncome: 0, defaultAccount: "UPI", lockCredentialId: null, lastBackupAt: null, categories: [], rules: [], dismissedRecurring: [], importLayouts: [],
@@ -253,7 +282,7 @@ const DEFAULT_SETTINGS: Settings = {
 
 let state: State = {
   ready: false, expenses: [], chips: [], budgets: [], bills: [], accounts: [], goals: [], incomes: [], recurringIncomes: [], transfers: [], ledger: [], loans: [],
-  settings: DEFAULT_SETTINGS, restorePointAt: null,
+  settings: DEFAULT_SETTINGS, restorePointAt: null, unsaved: [], storageFull: false, problem: null,
 };
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
@@ -292,13 +321,35 @@ const sortExpenses = (list: Expense[]) => [...list].sort((a, b) => b.occurredAt 
 
 // ---------- load ----------
 
+const readAll = () => Promise.all([
+  db.all<Expense>("expenses"), db.all<Chip>("chips"), db.all<CategoryBudget>("budgets"), db.all<Bill>("bills"),
+  db.all<Account>("accounts"), db.all<Goal>("goals"), db.all<Income>("incomes"),
+  db.all<RecurringIncome>("recurringIncomes"), db.all<Transfer>("transfers"), db.all<LedgerEntry>("ledger"), db.all<Loan>("loans"),
+  db.all<{ key: string; value: unknown }>("kv"),
+]);
+
+/** Everything on the device, once nothing is being saved: a change made while reading isn't in what was read. */
+async function readSaved(): ReturnType<typeof readAll> {
+  for (;;) {
+    await Promise.all(saving);
+    const before = writeCount;
+    const rows = await readAll();
+    if (writeCount === before) return rows;
+  }
+}
+
+/** Reads the saved data into the app. If it can't be opened at all, `problem` says why. */
 export async function load() {
-  const [expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans, kv] = await Promise.all([
-    db.all<Expense>("expenses"), db.all<Chip>("chips"), db.all<CategoryBudget>("budgets"), db.all<Bill>("bills"),
-    db.all<Account>("accounts"), db.all<Goal>("goals"), db.all<Income>("incomes"),
-    db.all<RecurringIncome>("recurringIncomes"), db.all<Transfer>("transfers"), db.all<LedgerEntry>("ledger"), db.all<Loan>("loans"),
-    db.all<{ key: string; value: unknown }>("kv"),
-  ]);
+  let rows: Awaited<ReturnType<typeof readAll>>;
+  try {
+    rows = await readSaved();
+  } catch (e) {
+    // Already running: what's on screen is still right, and the caller decides what to do.
+    if (state.ready) throw e;
+    set({ problem: (e as DOMException)?.name === "VersionError" ? "outdated" : "blocked" });
+    return;
+  }
+  const [expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans, kv] = rows;
   const settingsRow = kv.find((r) => r.key === "settings");
   const settings = readSettings(settingsRow?.value);
   const restorePoint = kv.find((r) => r.key === RESTORE_POINT)?.value as RestorePoint | undefined;
@@ -306,7 +357,7 @@ export async function load() {
   applySettings(settings);
   const fix = <T extends { category: Category }>(x: T): T => ({ ...x, category: toCategory(x.category) });
   set({
-    ready: true,
+    ready: true, problem: null,
     expenses: sortExpenses(expenses.map(fix)),
     chips: chips.map(fix).sort((a, b) => a.order - b.order),
     budgets: budgets.filter((b) => isCategory(b.category)), bills: bills.map(fix),
@@ -314,14 +365,10 @@ export async function load() {
     transfers: sortTransfers(transfers), ledger: sortLedger(ledger), loans: loans.map(fix).sort((a, b) => a.createdAt - b.createdAt), settings,
     restorePointAt: restorePoint?.savedAt ?? null,
   });
+  saved = new Map(allRecords().map((r) => [recordId(r.store, keyOf(r.store, r.value)), r.value]));
   if (chips.length === 0) await seedChips();
-  clearPaidByAccounts();
-  placeOldSettlements();
-  runDueBills();
-  runDueIncome();
-  runDueLoans();
-  runDueTransfers();
-  runDueCardPayments();
+  // Every device makes the same repairs, so an edit made elsewhere always wins over them.
+  asOf(1, () => { clearPaidByAccounts(); placeOldSettlements(); });
   // Ask the browser not to evict our data under storage pressure.
   navigator.storage?.persist?.().catch(() => {});
 }
@@ -396,6 +443,8 @@ function readSettings(stored: unknown): Settings {
     scheduledTransfers: readScheduledTransfers(v.scheduledTransfers),
     lockAfter: [0, 1, 5, 15, 60].includes(v.lockAfter) ? v.lockAfter : 0,
     methodAccounts: readMethodAccounts(v.methodAccounts),
+    reserve: Number.isSafeInteger(v.reserve) && v.reserve! >= 0 ? v.reserve : 0,
+    budgetHistory: readBudgetHistory(v.budgetHistory).budgetHistory,
   };
 }
 
@@ -405,15 +454,21 @@ export function readMethodAccounts(v: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(v).filter(([k, id]) => typeof k === "string" && k.trim() && typeof id === "string" && id).slice(0, 50)) as Record<string, string>;
 }
 
+/** Missed periods as stored, spread into a record: nothing when there are none. */
+export const readMissed = (v: unknown): { missed?: string[] } => {
+  const keys = Array.isArray(v) ? v.filter((k): k is string => typeof k === "string" && k.length <= 12).slice(-120) : [];
+  return keys.length ? { missed: keys } : {};
+};
+
 /** Repeating transfers as stored, with anything malformed dropped. */
 export function readScheduledTransfers(v: unknown): ScheduledTransfer[] {
   if (!Array.isArray(v)) return [];
   return v.filter((t) => {
     const x = t as ScheduledTransfer;
     return !!x && typeof x.id === "string" && typeof x.fromId === "string" && typeof x.toId === "string" && x.fromId !== x.toId
-      && Number.isSafeInteger(x.amount) && x.amount > 0 && Number.isInteger(x.day) && x.day >= 1 && x.day <= 28;
+      && Number.isSafeInteger(x.amount) && x.amount > 0 && Number.isInteger(x.day) && x.day >= 1 && x.day <= 31;
   }).map((x: ScheduledTransfer) => ({ id: x.id, fromId: x.fromId, toId: x.toId, amount: x.amount, day: x.day,
-    note: typeof x.note === "string" ? x.note : "", lastLoggedMonth: typeof x.lastLoggedMonth === "string" ? x.lastLoggedMonth : "" }));
+    note: typeof x.note === "string" ? x.note : "", lastLoggedMonth: typeof x.lastLoggedMonth === "string" ? x.lastLoggedMonth : "", ...readMissed(x.missed) }));
 }
 
 /** { food: ["Coffee", "Groceries"] } with only short, unique names. */
@@ -429,15 +484,18 @@ export function readSubcategories(v: unknown): Record<string, string[]> {
 }
 
 async function seedChips() {
-  const chips: Chip[] = [
-    // Fixed IDs: every device starts with the same three repeats, so syncing doesn't duplicate them.
-    { id: "default-coffee", title: "Coffee", amount: 18_000, category: "food", order: 0 },
-    { id: "default-auto", title: "Auto", amount: 12_000, category: "transport", order: 1 },
-    { id: "default-lunch", title: "Lunch", amount: 35_000, category: "food", order: 2 },
-  ];
-  await db.putMany("chips", chips);
-  set({ chips });
+  set({ chips: DEFAULT_CHIPS });
+  for (const c of DEFAULT_CHIPS) saved.set(recordId("chips", c.id), c);
+  // If they can't be saved they're made again next time, the same ones.
+  await db.putMany("chips", DEFAULT_CHIPS).catch(() => {});
 }
+
+const DEFAULT_CHIPS: Chip[] = [
+  // Fixed IDs: every device starts with the same three repeats, so syncing doesn't duplicate them.
+  { id: "default-coffee", title: "Coffee", amount: 18_000, category: "food", order: 0 },
+  { id: "default-auto", title: "Auto", amount: 12_000, category: "transport", order: 1 },
+  { id: "default-lunch", title: "Lunch", amount: 35_000, category: "food", order: 2 },
+];
 
 // ---------- selectors ----------
 
@@ -454,11 +512,93 @@ export function monthSpent(list: Expense[], d: Date) {
   return inMonth(list, d).filter(counts).reduce((s, e) => s + share(e), 0);
 }
 
+/** A bill or EMI due this budget month that isn't in expenses yet. */
+export interface Commitment { key: string; name: string; amount: number; at: number; account: string }
+
+/**
+ * This budget month's bills and EMIs: the ones still to pay, and the expenses that paid the others.
+ * One you logged by hand counts as paid, so it isn't held back as well.
+ */
+export function commitments(s: State, now = new Date()): { due: Commitment[]; paidIds: Set<string> } {
+  const [start, end] = monthRange(now);
+  const month = inMonth(s.expenses, now).filter((e) => !e.pending);
+  const paidIds = new Set(month.filter((e) => /^(?:bill|emi)-/.test(e.id)).map((e) => e.id));
+  const due: Commitment[] = [];
+  const add = (id: string, key: string, current: string, item: { lastLoggedMonth: string; missed?: string[] }, c: Omit<Commitment, "key">, days: number) => {
+    if (paidIds.has(id)) return;
+    const last = item.lastLoggedMonth;
+    // Logged (perhaps then deleted), or from before a new bill was added.
+    if ((last ? key <= last : key < current) && !item.missed?.includes(key)) return;
+    const byHand = loggedByHand(s, c.name, c.amount, c.at, days, paidIds);
+    if (byHand) paidIds.add(byHand.id);
+    else due.push({ key: id, ...c });
+  };
+  for (const b of s.bills) {
+    if (b.cancelledAt) continue;
+    for (const d of duesBetween(b, start, end)) {
+      const key = periodKey(b, d);
+      add(`bill-${b.id}-${key}`, key, periodKey(b, now), b, { name: b.name, amount: b.amount, at: d.getTime(), account: b.account }, b.every === "week" ? 3 : 12);
+    }
+  }
+  for (const l of s.loans) {
+    for (let k = 0; k < l.months; k++) {
+      const d = dueDate(l.firstDueAt, k);
+      if (d < start) continue;
+      if (d >= end) break;
+      add(`emi-${l.id}-${monthKey(d)}`, monthKey(d), monthKey(now), l, { name: `${l.name} EMI`, amount: l.emi, at: d.getTime(), account: l.account }, 12);
+    }
+  }
+  return { due: due.sort((a, b) => a.at - b.at), paidIds };
+}
+
+/** The same, as Reports and the month-end estimate take it. */
+export function billsIn(s: State, now = new Date()) {
+  const { due, paidIds } = commitments(s, now);
+  return { paidIds, due: due.reduce((t, c) => t + c.amount, 0), reserve: s.settings.reserve ?? 0 };
+}
+
+/** An expense that looks like this payment, logged by hand around the day it was due. */
+function loggedByHand(s: Pick<State, "expenses">, label: string, amount: number, at: number, days: number, taken?: Set<string>): Expense | undefined {
+  return s.expenses.find((e) => !e.pending && !taken?.has(e.id) && near(e.occurredAt, at, days)
+    && Math.abs(e.amount - amount) <= amount * 0.05 && merchantKey(expenseTitle(e)) === merchantKey(label));
+}
+
+/** What's in your accounts that isn't spoken for. */
+export interface FreeMoney { inAccounts: number; onCards: number; bills: number; transfers: number; reserve: number; free: number }
+
+/**
+ * The money there is to spend: bank and cash, less what's owed on cards, this month's bills that
+ * aren't paid by card, savings set to go out, and what's kept aside. Null unless every bank and cash
+ * account follows your entries, because a wrong balance is worse than none.
+ */
+export function freeMoney(s: State, now = new Date()): FreeMoney | null {
+  const own = s.accounts.filter((a) => a.kind === "bank" || a.kind === "cash");
+  if (!own.some((a) => a.kind === "bank") || own.some((a) => !a.tracked)) return null;
+  const sum = (list: number[]) => list.reduce((t, n) => t + n, 0);
+  const isCard = (name: string) => { const to = resolveAccount(name, s); return isGenericCard(to, s) || accountNamed(s, to)?.kind === "card"; };
+  const [, end] = monthRange(now);
+  const inAccounts = sum(own.map((a) => homeBalance(a, s)));
+  const onCards = sum(s.accounts.filter((a) => a.kind === "card").map((a) => Math.max(homeBalance(a, s), 0)));
+  const bills = sum(commitments(s, now).due.filter((c) => !isCard(c.account)).map((c) => c.amount));
+  const kindOf = (id: string) => s.accounts.find((a) => a.id === id)?.kind;
+  const transfers = sum(s.settings.scheduledTransfers
+    .filter((x) => own.some((a) => a.id === x.fromId) && !["bank", "cash", "card", undefined].includes(kindOf(x.toId)))
+    .map((x) => duesBetween({ day: x.day }, now, end).filter((d) => monthKey(d) !== x.lastLoggedMonth).length * x.amount));
+  const reserve = s.settings.reserve ?? 0;
+  return { inAccounts, onCards, bills, transfers, reserve, free: inAccounts - onCards - bills - transfers - reserve };
+}
+
 export function budgetSnapshot(s: State, now = new Date()): BudgetSnapshot {
+  const { due, paidIds } = commitments(s, now);
+  const total = (list: Expense[]) => list.reduce((t, e) => t + share(e), 0);
   const month = inMonth(s.expenses, now).filter(counts);
-  const spent = month.reduce((t, e) => t + share(e), 0);
-  const today = month.filter((e) => sameDay(new Date(e.occurredAt), now)).reduce((t, e) => t + share(e), 0);
-  return snapshot(s.settings.monthlyBudget, spent, today, now);
+  const today = month.filter((e) => sameDay(new Date(e.occurredAt), now));
+  const isBill = (e: Expense) => paidIds.has(e.id);
+  return safeToSpend({
+    budget: budgetFor(s.settings, now), spent: total(month), spentToday: total(today),
+    billsPaid: total(month.filter(isBill)), billsPaidToday: total(today.filter(isBill)),
+    due: due.reduce((t, c) => t + c.amount, 0), reserve: s.settings.reserve ?? 0, money: freeMoney(s, now)?.free ?? null,
+  }, now);
 }
 
 /**
@@ -494,36 +634,176 @@ export function useToast() {
 
 // ---------- change tracking (for sync) ----------
 
-type ChangeListener = (store: StoreName, key: string, value: unknown | null) => void;
-let changeListener: ChangeListener | null = null;
-/** While signed in, cloud.ts hears about every local write so it can upload it. */
-export function onLocalChange(fn: ChangeListener | null) { changeListener = fn; }
+let onQueued: (() => void) | null = null;
+/** cloud.ts hears when something was saved, so it can upload the queue soon. */
+export function onLocalChange(fn: (() => void) | null) { onQueued = fn; }
+
+let lastStamp = 0;
+let stampAs: number | null = null;
+/** When a change was made. Always later than the one before, so two quick edits keep their order. */
+const stamp = () => stampAs ?? (lastStamp = Math.max(Date.now(), lastStamp + 1));
+
+/**
+ * Dates the changes `run` makes as of `time` instead of now. For what Tally does by itself: a device
+ * that has been offline for a week may add a bill that was edited or deleted elsewhere since, and
+ * the person's change has to win.
+ */
+function asOf<T>(time: number, run: () => T): T {
+  const before = stampAs;
+  stampAs = time;
+  try { return run(); } finally { stampAs = before; }
+}
 
 const keyOf = (store: StoreName, value: unknown) => {
   const v = value as Record<string, string>;
   return store === "budgets" ? v.category : store === "kv" ? v.key : v.id;
 };
 
-async function persist<T>(store: StoreName, value: T) {
-  try {
-    await db.put(store, value);
-    changeListener?.(store, keyOf(store, value), value);
-  } catch {
-    showToast("Couldn't save to this browser's storage");
+const recordId = (store: StoreName, key: string) => `${store}:${key}`;
+const idOf = (w: Write) => recordId(w.store, "put" in w ? keyOf(w.store, w.put) : w.delete);
+const settingsIn = (w: Write) => (w.store === "kv" && "put" in w && (w.put as { key: string }).key === "settings" ? (w.put as { value: Settings }).value : null);
+
+/** What's on the device now, by store and key. Holds the same objects as `state`, so it costs little. */
+let saved = new Map<string, unknown>();
+/** The last save started for each record. An earlier one that fails no longer matters: the later one includes it. */
+const latest = new Map<string, number>();
+let writeCount = 0;
+const saving = new Set<Promise<unknown>>();
+
+const SORTED: Partial<Record<StoreName, (list: never[]) => unknown[]>> = {
+  expenses: (l: Expense[]) => sortExpenses(l), incomes: (l: Income[]) => sortIncomes(l), transfers: (l: Transfer[]) => sortTransfers(l),
+  ledger: (l: LedgerEntry[]) => sortLedger(l), loans: (l: Loan[]) => [...l].sort((a, b) => a.createdAt - b.createdAt),
+  accounts: (l: Account[]) => [...l].sort((a, b) => a.order - b.order), chips: (l: Chip[]) => [...l].sort((a, b) => a.order - b.order),
+};
+
+/** `s` with each write made to its lists. */
+function withWrites(s: State, writes: Write[]): Partial<State> {
+  const next: Partial<State> = {};
+  for (const w of writes) {
+    const settings = settingsIn(w);
+    if (settings) { next.settings = settings; continue; }
+    if (w.store === "kv" || w.store === "outbox") continue;
+    const key = "put" in w ? keyOf(w.store, w.put) : w.delete;
+    const list = ((next[w.store] ?? s[w.store]) as unknown[]).filter((v) => keyOf(w.store, v) !== key);
+    if ("put" in w) list.push(w.put);
+    next[w.store] = (SORTED[w.store]?.(list as never[]) ?? list) as never;
   }
+  return next;
 }
 
-async function remove(store: StoreName, key: string) {
-  try {
-    await db.delete(store, key);
-    changeListener?.(store, key, null);
-  } catch {
-    showToast("Couldn't save to this browser's storage");
-  }
+const changed = (from: Settings, to: Settings) =>
+  Object.fromEntries((Object.keys(to) as (keyof Settings)[]).filter((k) => to[k] !== from[k]).map((k) => [k, to[k]])) as Partial<Settings>;
+
+/** A change that failed, with any earlier one to the same record that's still waiting. */
+function keepUnsaved(w: Write, at: number | null): Unsaved {
+  const id = idOf(w), settings = settingsIn(w);
+  if (!settings) return { id, write: w, at };
+  const before = (saved.get(id) as { value: Settings } | undefined)?.value ?? state.settings;
+  const earlier = state.unsaved.find((u) => u.id === id);
+  const value = { ...before, ...(earlier ? changed(earlier.before!, settingsIn(earlier.write)!) : {}), ...changed(before, settings) };
+  return { id, write: { store: "kv", put: { key: "settings", value } }, at, before };
 }
+
+/** What's left to save of `u` after `w` was saved: nothing, or for settings the ones `w` didn't change. */
+function stillUnsaved(u: Unsaved, w: Write, before: unknown): Unsaved[] {
+  const now = settingsIn(w);
+  if (!now || !u.before) return [];
+  const redone = changed((before as { value: Settings } | undefined)?.value ?? u.before, now);
+  const left = Object.entries(changed(u.before, settingsIn(u.write)!)).filter(([k]) => !(k in redone));
+  return left.length ? [{ ...u, before: now, write: { store: "kv", put: { key: "settings", value: { ...now, ...Object.fromEntries(left) } } } }] : [];
+}
+
+/** Saves in one transaction, or throws with nothing saved. `at`: when each change was made, if not now. */
+async function commit(writes: Write[], at: (number | null)[]): Promise<void> {
+  const changes = writes.map((w, i) => toChange(w.store, "put" in w ? keyOf(w.store, w.put) : w.delete, "put" in w ? w.put : null, at[i] ?? stamp()));
+  const done = db.save(writes, changes.filter((c) => c !== null));
+  writeCount++;
+  const ended = done.catch(() => {});
+  saving.add(ended);
+  try { await done; } finally { saving.delete(ended); }
+}
+
+/** Saves and deletes records on this device, and queues them for the account if there is one. */
+async function write(writes: Write[]): Promise<boolean> {
+  const at = stampAs, turn = writeCount + 1;
+  for (const w of writes) latest.set(idOf(w), turn);
+  const current = (w: Write) => latest.get(idOf(w)) === turn;
+  try {
+    await commit(writes, writes.map(() => at));
+  } catch (e) {
+    // Take it back off the lists and keep it aside, so the totals never count something that isn't saved.
+    const failed = writes.filter(current);
+    const kept = failed.map((w) => keepUnsaved(w, at)), keptIds = new Set(kept.map((u) => u.id));
+    set({
+      ...withWrites(state, failed.map((w): Write => {
+        const id = idOf(w), was = saved.get(id);
+        return was !== undefined ? { store: w.store, put: was } : { store: w.store, delete: id.slice(w.store.length + 1) };
+      })),
+      unsaved: [...state.unsaved.filter((u) => !keptIds.has(u.id)), ...kept],
+      storageFull: (e as DOMException)?.name === "QuotaExceededError",
+    });
+    showToast(t("That couldn't be saved"));
+    return false;
+  }
+  noteSaved(writes);
+  return true;
+}
+
+/** After a save: remembers what's on the device, and tells sync and other open tabs. */
+function noteSaved(writes: Write[]) {
+  let unsaved = state.unsaved;
+  for (const w of writes) {
+    const id = idOf(w), before = saved.get(id);
+    if ("put" in w) saved.set(id, w.put); else saved.delete(id);
+    if (unsaved.some((u) => u.id === id)) unsaved = unsaved.flatMap((u) => (u.id === id ? stillUnsaved(u, w, before) : [u]));
+  }
+  if (unsaved !== state.unsaved) set({ unsaved });
+  onQueued?.();
+  tellOtherTabs();
+}
+
+/** Drops what the browser refused to save, when the data it belongs to is removed from this device. */
+export function forgetUnsaved() { if (state.unsaved.length) set({ unsaved: [] }); }
+
+/** Tries again to save what the browser refused. Nothing changes if it refuses again. */
+export async function retryUnsaved(): Promise<boolean> {
+  const list = state.unsaved;
+  if (!list.length) return true;
+  // Settings may have changed since: only put back the ones this change was about.
+  const writes = list.map((u): Write => {
+    const settings = settingsIn(u.write);
+    return settings && u.before ? { store: "kv", put: { key: "settings", value: { ...state.settings, ...changed(u.before, settings) } } } : u.write;
+  });
+  const turn = writeCount + 1;
+  for (const w of writes) latest.set(idOf(w), turn);
+  try {
+    await commit(writes, list.map((u) => u.at));
+  } catch (e) {
+    set({ storageFull: (e as DOMException)?.name === "QuotaExceededError" });
+    return false;
+  }
+  set({ ...withWrites(state, writes.filter((w) => latest.get(idOf(w)) === turn)), unsaved: state.unsaved.filter((u) => !list.includes(u)) });
+  noteSaved(writes);
+  return true;
+}
+
+// ---------- other open tabs ----------
+
+const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("tally");
+let reading: ReturnType<typeof setTimeout> | undefined;
+/** Tally open in another tab reads the data again. Otherwise it would save its older copy over this one. */
+export function tellOtherTabs() { tabs?.postMessage("saved"); }
+if (tabs) tabs.onmessage = () => {
+  if (!state.ready) return;
+  clearTimeout(reading);
+  reading = setTimeout(() => { load().catch(() => {}); }, 50);
+};
+
+const persist = <T>(store: StoreName, value: T) => write([{ store, put: value }]);
+const remove = (store: StoreName, key: string) => write([{ store, delete: key }]);
 
 /** Every record in the app, for the first upload when a device signs in. */
-export function allRecords(): { store: StoreName; value: unknown }[] {
+export function allRecords(): LocalRecord[] {
   const { expenses, incomes, recurringIncomes, chips, budgets, bills, accounts, goals, transfers, ledger, loans, settings } = state;
   return [
     ...expenses.map((value) => ({ store: "expenses" as const, value })),
@@ -541,17 +821,17 @@ export function allRecords(): { store: StoreName; value: unknown }[] {
   ];
 }
 
-/** After a restore, undo or erase, report what disappeared and what's there now. */
-function reportReplaced(before: { store: StoreName; value: unknown }[]) {
-  if (!changeListener) return;
-  const after = allRecords();
-  const now = new Set(after.map((r) => `${r.store}:${keyOf(r.store, r.value)}`));
-  for (const r of before) {
-    const key = keyOf(r.store, r.value);
-    if (!now.has(`${r.store}:${key}`)) changeListener(r.store, key, null);
-  }
-  for (const r of after) changeListener(r.store, keyOf(r.store, r.value), r.value);
+/** The queue entries for replacing everything: what's there now, and what disappeared. */
+function replacedChanges(before: LocalRecord[], after: LocalRecord[]): Change[] {
+  const id = (r: LocalRecord) => `${r.store}:${keyOf(r.store, r.value)}`;
+  const now = new Set(after.map(id));
+  return [
+    ...before.filter((r) => !now.has(id(r))).map((r) => toChange(r.store, keyOf(r.store, r.value), null, stamp())),
+    ...after.map((r) => toChange(r.store, keyOf(r.store, r.value), r.value, stamp())),
+  ].filter((c) => c !== null);
 }
+const recordsIn = (rows: Partial<Record<StoreName, unknown[]>>): LocalRecord[] =>
+  (Object.entries(rows) as [StoreName, unknown[]][]).flatMap(([store, values]) => values.map((value) => ({ store, value })));
 
 export interface NewExpense {
   amount: number; category: Category; merchant?: string; note?: string; account?: string | null;
@@ -632,7 +912,9 @@ export function deleteExpense(id: string, withUndo = true) {
 }
 
 export function setSettings(patch: Partial<Settings>) {
-  const settings = { ...state.settings, ...patch };
+  // Past months keep the budget they had.
+  const changed = patch.monthlyBudget !== undefined && patch.monthlyBudget !== state.settings.monthlyBudget && !("budgetHistory" in patch);
+  const settings = { ...state.settings, ...patch, ...(changed ? { budgetHistory: rememberBudget(state.settings, patch.monthlyBudget!) } : {}) };
   set({ settings });
   void persist("kv", { key: "settings", value: settings });
 }
@@ -657,8 +939,17 @@ export function deleteBudget(category: Category) {
   void remove("budgets", category);
 }
 
-export function saveBill(bill: Bill) {
-  const exists = state.bills.some((b) => b.id === bill.id);
+/**
+ * A repeat that starts adding itself only now (it was by hand, or cancelled): earlier periods were
+ * the person's to log, so they don't count as missed.
+ */
+const fromNow = <T extends { lastLoggedMonth: string }>(x: T, r: Repeat, now: Date): T =>
+  x.lastLoggedMonth === periodKey(r, now) ? x : { ...x, lastLoggedMonth: lastPeriodKey(r, now) };
+
+export function saveBill(input: Bill, now = new Date()) {
+  const old = state.bills.find((b) => b.id === input.id);
+  const exists = !!old;
+  const bill = old && input.autoLog && (!old.autoLog || (old.cancelledAt && !input.cancelledAt)) ? fromNow(input, input, now) : input;
   set({ bills: exists ? state.bills.map((b) => (b.id === bill.id ? bill : b)) : [...state.bills, bill] });
   void persist("bills", bill);
 }
@@ -667,7 +958,18 @@ export function deleteBill(id: string) {
   void remove("bills", id);
 }
 
-export function saveAccount(input: Account) {
+/** Changes a few fields of an account, leaving its balance and history alone. */
+function patchAccount(id: string, patch: Partial<Account>) {
+  const a = state.accounts.find((x) => x.id === id);
+  if (!a) return;
+  const next = { ...a, ...patch };
+  set({ accounts: state.accounts.map((x) => (x.id === id ? next : x)) });
+  void persist("accounts", next);
+}
+
+export function saveAccount(input: Account, now = new Date()) {
+  const before = state.accounts.find((x) => x.id === input.id);
+  if (input.autoPay && !before?.autoPay) input = { ...input, autoPaySince: now.getTime() };
   // Keep this month's balance, and up to three years of month-end balances, for net worth over time.
   const keys = Object.keys(input.history ?? {}).sort().slice(-35);
   const a: Account = { ...input, history: { ...Object.fromEntries(keys.map((k) => [k, input.history![k]])), [monthKey(new Date())]: input.balance } };
@@ -910,12 +1212,19 @@ export function runDueCardPayments(now = new Date()) {
   const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59).getTime();
   for (const card of state.accounts) {
     if (card.kind !== "card" || !card.autoPay || !card.payFrom) continue;
-    const bill = cardStatus(card, state, now);
-    if (!bill?.due || bill.due.date.getTime() > endOfToday) continue;
-    const d = bill.due.date;
+    const status = cardStatus(card, state, now);
+    // Opened after the due date, an unpaid bill shows as overdue. It paid itself on the day all the same.
+    const bill = status?.due ?? status?.overdue;
+    if (!bill || bill.date.getTime() > endOfToday) continue;
+    const d = bill.date;
     const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-    addTransfer({ id: `cardpay-${card.id}-${key}`, fromId: card.payFrom, toId: card.id, amount: bill.due.amount, note: `${card.name} bill`,
-      occurredAt: Math.min(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 10).getTime(), now.getTime()) });
+    const payAt = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 10).getTime();
+    if (card.autoPaid === key || (card.autoPaySince && new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() <= card.autoPaySince)) continue;
+    asOf(payAt, () => {
+      addTransfer({ id: `cardpay-${card.id}-${key}`, fromId: card.payFrom!, toId: card.id, amount: bill.amount, note: `${card.name} bill`,
+        occurredAt: Math.min(payAt, now.getTime()) });
+      patchAccount(card.id, { autoPaid: key });
+    });
   }
 }
 
@@ -959,8 +1268,8 @@ export function scheduledFlows(s: State = state, now = new Date(), days = 30): S
     }
   }
   const monthly = (day: number, last: string) => {
-    const thisMonth = new Date(today.getFullYear(), today.getMonth(), day);
-    const d = thisMonth >= today && monthKey(thisMonth) !== last ? thisMonth : new Date(today.getFullYear(), today.getMonth() + 1, day);
+    let d = nextDueDate({ day }, today);
+    if (monthKey(d) === last) d = nextDueDate({ day }, new Date(d.getFullYear(), d.getMonth() + 1, 1));
     return d <= end ? d : null;
   };
   for (const t of s.settings.scheduledTransfers) {
@@ -1008,7 +1317,7 @@ const GENERIC_CARD = new Set(["credit card", "card", "credit"]);
 /** "Credit card" without saying which one: the general method, not one of your accounts. */
 export const isGenericCard = (name: string, s: Pick<State, "accounts"> = state) => GENERIC_CARD.has(nameKey(name)) && !accountNamed(s, name);
 
-const GENERIC_BANK = new Set(["bank", "bank account"]);
+const GENERIC_BANK = new Set(["bank", "bank account", "debit card"]);
 
 /**
  * The account money goes to or comes from: "Credit card" means your card when you have exactly one,
@@ -1394,13 +1703,13 @@ function fixStoredBalances(t: Transfer, removing: boolean) {
   }
 }
 
-export function addTransfer(input: { fromId: string; toId: string; amount: number; note: string; occurredAt: number; id?: string }): Transfer | null {
+export function addTransfer(input: { fromId: string; toId: string; amount: number; note: string; occurredAt: number; id?: string; createdAt?: number }): Transfer | null {
   const from = state.accounts.find((a) => a.id === input.fromId);
   const to = state.accounts.find((a) => a.id === input.toId);
   if (!from || !to || from.id === to.id || !(input.amount > 0)) return null;
   if (input.id && state.transfers.some((x) => x.id === input.id)) return null;
   const { id, ...rest } = input;
-  const t: Transfer = { id: id ?? uid(), ...rest, fromName: from.name, toName: to.name, createdAt: Date.now() };
+  const t: Transfer = { id: id ?? uid(), ...rest, fromName: from.name, toName: to.name, createdAt: input.createdAt ?? Date.now() };
   set({ transfers: sortTransfers([t, ...state.transfers]) });
   void persist("transfers", t);
   return t;
@@ -1435,13 +1744,14 @@ export function deleteScheduledTransfer(id: string) {
 export function runDueTransfers(now = new Date()) {
   const key = monthKey(now);
   for (const rule of state.settings.scheduledTransfers) {
-    if (rule.lastLoggedMonth === key || rule.day > now.getDate()) continue;
-    const due = new Date(now.getFullYear(), now.getMonth(), rule.day, 9);
-    addTransfer({ id: `st-${rule.id}-${key}`, fromId: rule.fromId, toId: rule.toId, amount: rule.amount, note: rule.note || "Repeating transfer",
-      occurredAt: due.getTime() <= now.getTime() ? due.getTime() : now.getTime() });
-    saveScheduledTransfer({ ...rule, lastLoggedMonth: key });
+    catchUp(rule, { day: rule.day }, duesSince({ day: rule.day }, rule.lastLoggedMonth, now), now, saveScheduledTransfer, (r, due) => {
+      addTransfer({ ...transferOn(r, due), id: `st-${r.id}-${key}`, occurredAt: Math.min(due.getTime(), now.getTime()) });
+      saveScheduledTransfer({ ...r, lastLoggedMonth: key });
+    });
   }
 }
+const transferOn = (r: ScheduledTransfer, due: Date) =>
+  ({ id: `st-${r.id}-${monthKey(due)}`, fromId: r.fromId, toId: r.toId, amount: r.amount, note: r.note || "Repeating transfer", occurredAt: due.getTime() });
 
 // ---------- budgets for a week, month or year ----------
 
@@ -1511,8 +1821,7 @@ export async function importSplitwise(rows: PlannedRow[], opts: { group: string;
   if (expenses.length) await importTransactions(expenses, []);
   if (ledger.length) {
     set({ ledger: sortLedger([...ledger, ...state.ledger]) });
-    try { await db.putMany("ledger", ledger); } catch { showToast("Couldn't save to this browser's storage"); }
-    for (const l of ledger) changeListener?.("ledger", l.id, l);
+    await write(ledger.map((l) => ({ store: "ledger", put: l })));
   }
   track("import_done", { kind: "splitwise", expenses: expenses.length, entries: ledger.length });
   return { expenseIds: expenses.map((e) => e.id), ledgerIds: ledger.map((l) => l.id) };
@@ -1528,8 +1837,10 @@ export function removeSplitwise(expenseIds: string[], ledgerIds: string[]) {
 
 // ---------- loans ----------
 
-export function saveLoan(loan: Loan) {
-  const isNew = !state.loans.some((x) => x.id === loan.id);
+export function saveLoan(input: Loan) {
+  const old = state.loans.find((x) => x.id === input.id);
+  const isNew = !old;
+  const loan = old && !old.autoLog && input.autoLog ? fromNow(input, { day: 1 }, new Date()) : input;
   set({ loans: [...state.loans.filter((x) => x.id !== loan.id), loan].sort((a, b) => a.createdAt - b.createdAt) });
   void persist("loans", loan);
   if (isNew) track("loan_added");
@@ -1549,6 +1860,15 @@ export function deleteLoan(id: string) {
 }
 
 export const loanEmi = (l: Pick<Loan, "principal" | "ratePct" | "months" | "emi">) => l.emi || emiFor(l.principal, l.ratePct, l.months);
+
+/** The EMI due in a month ("2026-11"), or null when the loan has none then. */
+function emiOn(loan: Loan, key: string): Date | null {
+  for (let k = 0; k < loan.months; k++) {
+    const d = dueDate(loan.firstDueAt, k);
+    if (monthKey(d) === key) return d;
+  }
+  return null;
+}
 
 /** The EMI that falls due this month, if the loan has one. */
 export function emiThisMonth(loan: Loan, now = new Date()): Date | null {
@@ -1575,11 +1895,8 @@ export function logEmi(loan: Loan, now = new Date()): Expense | null {
 
 /** Loans set to add their EMI whose day has come this month and that aren't added yet. */
 export function runDueLoans(now = new Date()) {
-  const key = monthKey(now);
   for (const loan of state.loans) {
-    if (!loan.autoLog || loan.lastLoggedMonth === key) continue;
-    const due = emiThisMonth(loan, now);
-    if (due && due.getTime() <= now.getTime()) logEmi(loan, now);
+    if (loan.autoLog) catchUp(loan, { day: 1 }, emisSince(loan, loan.lastLoggedMonth, now), now, saveLoan, (l) => logEmi(l, now));
   }
 }
 
@@ -1602,15 +1919,7 @@ export async function deleteCategory(id: Category) {
   setSettings({ categories: state.settings.categories.filter((c) => c.id !== id) });
   set({ expenses: swap(state.expenses, moved), chips: swap(state.chips, chips), bills: swap(state.bills, bills) });
   if (state.budgets.some((b) => b.category === id)) deleteBudget(id);
-  try {
-    await db.putMany("expenses", moved);
-  } catch {
-    showToast("Couldn't save to this browser's storage");
-    return;
-  }
-  for (const e of moved) changeListener?.("expenses", e.id, e);
-  for (const c of chips) void persist("chips", c);
-  for (const b of bills) void persist("bills", b);
+  await write([...moved.map((put) => ({ store: "expenses" as const, put })), ...chips.map((put) => ({ store: "chips" as const, put })), ...bills.map((put) => ({ store: "bills" as const, put }))]);
 }
 
 export function saveGoal(g: Goal) {
@@ -1671,27 +1980,20 @@ export async function importTransactions(expenses: Expense[], incomes: Income[])
     expenses: sortExpenses([...expenses, ...state.expenses.filter((e) => !eIds.has(e.id))]),
     incomes: sortIncomes([...incomes, ...state.incomes.filter((x) => !iIds.has(x.id))]),
   });
-  try {
-    await db.putMany("expenses", expenses);
-    await db.putMany("incomes", incomes);
-  } catch {
-    showToast("Couldn't save to this browser's storage");
-    return;
-  }
-  for (const e of expenses) changeListener?.("expenses", e.id, e);
-  for (const x of incomes) changeListener?.("incomes", x.id, x);
+  await write([...expenses.map((put) => ({ store: "expenses" as const, put })), ...incomes.map((put) => ({ store: "incomes" as const, put }))]);
 }
 
 /** Undoes an import. */
 export function removeImported(expenseIds: string[], incomeIds: string[]) {
   const e = new Set(expenseIds), i = new Set(incomeIds);
   set({ expenses: state.expenses.filter((x) => !e.has(x.id)), incomes: state.incomes.filter((x) => !i.has(x.id)) });
-  for (const id of expenseIds) void remove("expenses", id);
-  for (const id of incomeIds) void remove("incomes", id);
+  void write([...expenseIds.map((id) => ({ store: "expenses" as const, delete: id })), ...incomeIds.map((id) => ({ store: "incomes" as const, delete: id }))]);
 }
 
 export function saveRecurringIncome(input: RecurringIncome) {
-  putRecurringIncome({ ...input, account: resolveAccount(input.account) });
+  const old = state.recurringIncomes.find((x) => x.id === input.id);
+  const rule = { ...input, account: resolveAccount(input.account) };
+  putRecurringIncome(old && !old.autoLog && rule.autoLog ? fromNow(rule, { day: rule.day }, new Date()) : rule);
 }
 
 /** Saves a regular income exactly as given (an undo puts back what was there). */
@@ -1714,7 +2016,7 @@ export function logRecurringIncome(rule: RecurringIncome, now = new Date(), opts
   const key = monthKey(now);
   const id = `income-${rule.id}-${key}`;
   if (!state.incomes.some((x) => x.id === id)) {
-    const due = new Date(now.getFullYear(), now.getMonth(), rule.day, 12);
+    const due = dueInPeriod({ day: rule.day }, now);
     saveIncome({
       id, amount: rule.amount, source: rule.source, note: rule.note, account: rule.account,
       // Received early: dated today rather than in the future.
@@ -1727,9 +2029,8 @@ export function logRecurringIncome(rule: RecurringIncome, now = new Date(), opts
 
 /** Regular income set to add itself whose day has come this month and that isn't added yet. */
 export function runDueIncome(now = new Date()) {
-  const key = monthKey(now);
   for (const rule of state.recurringIncomes) {
-    if (rule.autoLog && rule.lastLoggedMonth !== key && rule.day <= now.getDate()) logRecurringIncome(rule, now);
+    if (rule.autoLog) catchUp(rule, { day: rule.day }, duesSince({ day: rule.day }, rule.lastLoggedMonth, now), now, putRecurringIncome, (r) => logRecurringIncome(r, now));
   }
 }
 
@@ -1746,7 +2047,7 @@ export function makeRecurring(e: Expense) {
   updateExpense(e.id, { recurring: true });
   const name = expenseTitle(e);
   if (state.bills.some((b) => b.name === name)) return;
-  const day = Math.min(new Date(e.occurredAt).getDate(), 28);
+  const day = new Date(e.occurredAt).getDate();
   saveBill({
     id: uid(), name, amount: e.amount, prevAmount: e.amount, day, category: e.category, account: e.account,
     isSubscription: e.category === "fun" || e.category === "bills", autoLog: false,
@@ -1815,8 +2116,131 @@ export function logBill(bill: Bill, now = new Date(), opts: { inBalance?: boolea
 /** Bills set to log automatically whose due date has come this period and that aren't logged yet. */
 export function runDueBills(now = new Date()) {
   for (const bill of state.bills) {
-    if (bill.autoLog && !bill.cancelledAt && billOverdue(bill, now)) logBill(bill, now);
+    if (bill.autoLog && !bill.cancelledAt) catchUp(bill, bill, duesSince(bill, bill.lastLoggedMonth, now), now, saveBill, (b) => logBill(b, now));
   }
+}
+
+/**
+ * Brings one repeat up to date. This period's payment is added now. Earlier ones went by while Tally
+ * was closed and may have been logged by hand, so they wait in `missed` for the person to confirm.
+ */
+function catchUp<T extends { lastLoggedMonth: string; missed?: string[] }>(
+  item: T, r: Repeat, dues: Date[], now: Date, save: (x: T) => void, log: (x: T, due: Date) => void,
+) {
+  if (!dues.length) return;
+  const current = periodKey(r, now);
+  const gaps = dues.map((d) => periodKey(r, d)).filter((k) => k !== current);
+  const due = dues.find((d) => periodKey(r, d) === current);
+  asOf(dues[dues.length - 1].getTime(), () => {
+    const next = gaps.length ? { ...item, missed: [...new Set([...(item.missed ?? []), ...gaps])], lastLoggedMonth: gaps[gaps.length - 1] } : item;
+    if (gaps.length) save(next);
+    if (due) log(next, due);
+  });
+}
+
+/** A payment or income that came due while Tally was closed. */
+export interface MissedDue {
+  /** The ID its entry will have, so adding it twice is impossible. */
+  key: string;
+  kind: "bill" | "emi" | "income" | "transfer";
+  label: string;
+  amount: number;
+  at: number;
+  /** Something like it is already recorded around that date. */
+  alreadyLogged: boolean;
+}
+
+const near = (a: number, b: number, days: number) => Math.abs(a - b) <= days * 86_400_000;
+
+/** Everything waiting for the person to confirm, oldest first. */
+export function missedDues(s: State = state): MissedDue[] {
+  const out: MissedDue[] = [];
+  const spentAlready = (label: string, amount: number, at: number, days: number) => !!loggedByHand(s, label, amount, at, days);
+  for (const b of s.bills) for (const k of b.missed ?? []) {
+    const at = dueForKey(b, k)?.getTime();
+    if (at) out.push({ key: `bill-${b.id}-${k}`, kind: "bill", label: b.name, amount: b.amount, at, alreadyLogged: spentAlready(b.name, b.amount, at, b.every === "week" ? 3 : 12) });
+  }
+  for (const l of s.loans) for (const k of l.missed ?? []) {
+    const at = emiOn(l, k)?.getTime();
+    if (at) out.push({ key: `emi-${l.id}-${k}`, kind: "emi", label: `${l.name} EMI`, amount: l.emi, at, alreadyLogged: spentAlready(`${l.name} EMI`, l.emi, at, 12) || spentAlready(l.name, l.emi, at, 12) });
+  }
+  for (const r of s.recurringIncomes) for (const k of r.missed ?? []) {
+    const at = dueForKey({ day: r.day }, k)?.getTime();
+    if (at) out.push({ key: `income-${r.id}-${k}`, kind: "income", label: r.source || "Income", amount: r.amount, at,
+      alreadyLogged: s.incomes.some((x) => near(x.receivedAt, at, 12) && x.source === r.source && Math.abs(x.amount - r.amount) <= r.amount * 0.2) });
+  }
+  for (const t of s.settings.scheduledTransfers) for (const k of t.missed ?? []) {
+    const at = dueForKey({ day: t.day }, k)?.getTime();
+    if (at) out.push({ key: `st-${t.id}-${k}`, kind: "transfer", label: t.note || `Transfer to ${s.accounts.find((a) => a.id === t.toId)?.name ?? "another account"}`, amount: t.amount, at,
+      alreadyLogged: s.transfers.some((x) => near(x.occurredAt, at, 12) && x.fromId === t.fromId && x.toId === t.toId && x.amount === t.amount) });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Adds the missed payments whose keys are given, each on its own date, and stops asking about the
+ * others. Returns what undoes it.
+ */
+export function addMissed(keys: string[]): () => void {
+  const chosen = new Set(keys);
+  const before = { bills: state.bills, loans: state.loans, incomes: state.recurringIncomes, transfers: state.settings.scheduledTransfers };
+  const had = new Set([...state.expenses, ...state.incomes, ...state.transfers].map((x) => x.id));
+  const inBalance = (name: string, at: number) => {
+    const a = accountNamed(state, resolveAccount(name));
+    return a?.tracked && at <= a.updatedAt ? { inBalance: true } : {};
+  };
+  for (const b of before.bills.filter((x) => x.missed)) {
+    for (const k of b.missed!) {
+      const id = `bill-${b.id}-${k}`, at = dueForKey(b, k)?.getTime();
+      if (at && chosen.has(id)) addExpense({ id, amount: b.amount, category: b.category, merchant: b.name, account: b.account, occurredAt: at, source: "recurring", ...inBalance(b.account, at) });
+    }
+    saveBill({ ...b, missed: undefined });
+  }
+  for (const l of before.loans.filter((x) => x.missed)) {
+    for (const k of l.missed!) {
+      const id = `emi-${l.id}-${k}`, at = emiOn(l, k)?.getTime();
+      if (at && chosen.has(id)) addExpense({ id, amount: l.emi, category: l.category, merchant: `${l.name} EMI`, account: l.account, occurredAt: at, source: "recurring", ...inBalance(l.account, at) });
+    }
+    saveLoan({ ...l, missed: undefined });
+  }
+  for (const r of before.incomes.filter((x) => x.missed)) {
+    for (const k of r.missed!) {
+      const id = `income-${r.id}-${k}`, at = dueForKey({ day: r.day }, k)?.getTime();
+      if (at && chosen.has(id) && !had.has(id)) {
+        saveIncome({ id, amount: r.amount, source: r.source, note: r.note, account: r.account, receivedAt: at, createdAt: Date.now(), ...inBalance(r.account, at) });
+      }
+    }
+    putRecurringIncome({ ...r, missed: undefined });
+  }
+  for (const t of before.transfers.filter((x) => x.missed)) {
+    for (const k of t.missed!) {
+      const due = dueForKey({ day: t.day }, k);
+      // Dated when it happened: an account whose balance was entered after that already includes it.
+      if (due && chosen.has(`st-${t.id}-${k}`)) addTransfer({ ...transferOn(t, due), createdAt: due.getTime() });
+    }
+    saveScheduledTransfer({ ...t, missed: undefined });
+  }
+  const added = (x: { id: string }) => chosen.has(x.id) && !had.has(x.id);
+  const entries = { expenses: state.expenses.filter(added), incomes: state.incomes.filter(added), transfers: state.transfers.filter(added) };
+  return () => {
+    for (const e of entries.expenses) deleteExpense(e.id, false);
+    for (const x of entries.incomes) deleteIncome(x.id, false);
+    for (const t of entries.transfers) deleteTransfer(t.id, false);
+    const missedOf = (list: { id: string; missed?: string[] }[], id: string) => list.find((x) => x.id === id)?.missed;
+    for (const b of state.bills) { const missed = missedOf(before.bills, b.id); if (missed) saveBill({ ...b, missed }); }
+    for (const l of state.loans) { const missed = missedOf(before.loans, l.id); if (missed) saveLoan({ ...l, missed }); }
+    for (const r of state.recurringIncomes) { const missed = missedOf(before.incomes, r.id); if (missed) putRecurringIncome({ ...r, missed }); }
+    for (const t of state.settings.scheduledTransfers) { const missed = missedOf(before.transfers, t.id); if (missed) saveScheduledTransfer({ ...t, missed }); }
+  };
+}
+
+/** Everything set to happen by itself whose date has come. Runs when Tally opens or comes back into view. */
+export function runDue(now = new Date()) {
+  runDueBills(now);
+  runDueIncome(now);
+  runDueLoans(now);
+  runDueTransfers(now);
+  runDueCardPayments(now);
 }
 
 // ---------- URL actions (for iOS Shortcuts, Action Button, bookmarks) ----------
@@ -1831,7 +2255,8 @@ export function handleUrlActions(search: string, open: (sheet: "quickAdd" | "sma
   if (![...params.keys()].length) return;
   const num = (v: string | null) => {
     const n = v ? parseFloat(v.replace(/[^\d.]/g, "")) : NaN;
-    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : null;
+    const paise = Math.round(n * 100);
+    return paise > 0 && paise <= MAX_AMOUNT ? paise : null;
   };
   const log = num(params.get("log"));
   const capture = num(params.get("capture"));
@@ -1855,8 +2280,10 @@ export function handleUrlActions(search: string, open: (sheet: "quickAdd" | "sma
 
 // ---------- backup ----------
 
+/** The backup file. Includes what the browser refused to save, as this may be the only copy. */
 export function exportJSON(): string {
-  const { expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans, settings } = state;
+  const { expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans, settings } =
+    { ...state, ...withWrites(state, state.unsaved.map((u) => u.write)) };
   return JSON.stringify({ app: "tally", version: 1, exportedAt: new Date().toISOString(),
     expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans,
     settings: { ...settings, lockCredentialId: null } }, null, 2);
@@ -1878,14 +2305,7 @@ export async function restoreBackup(backup: Backup): Promise<void> {
     ...state.settings, ...backup.settings,
     lockCredentialId: state.settings.lockCredentialId, lastBackupAt: state.settings.lastBackupAt,
   };
-  await db.replaceAll(DATA_STORES, {
-    expenses: backup.expenses, chips: backup.chips, budgets: backup.budgets, bills: backup.bills,
-    accounts: backup.accounts, goals: backup.goals, incomes: backup.incomes, recurringIncomes: backup.recurringIncomes,
-    transfers: backup.transfers, ledger: backup.ledger, loans: backup.loans,
-    kv: [{ key: "settings", value: settings }, { key: RESTORE_POINT, value: point }],
-  });
-  await load();
-  reportReplaced(before);
+  await replaceWith(backup, before, settings, point);
 }
 
 /**
@@ -1899,14 +2319,19 @@ export async function undoRestore(): Promise<void> {
   if (!point) throw new Error("There's no earlier data to put back.");
   const backup = parseBackup(point.json);
   const current: RestorePoint = { savedAt: Date.now(), json: exportJSON() };
-  await db.replaceAll(DATA_STORES, {
-    expenses: backup.expenses, chips: backup.chips, budgets: backup.budgets, bills: backup.bills,
-    accounts: backup.accounts, goals: backup.goals, incomes: backup.incomes, recurringIncomes: backup.recurringIncomes,
-    transfers: backup.transfers, ledger: backup.ledger, loans: backup.loans,
-    kv: [{ key: "settings", value: { ...state.settings, ...backup.settings } }, { key: RESTORE_POINT, value: current }],
-  });
+  await replaceWith(backup, before, { ...state.settings, ...backup.settings }, current);
+}
+
+async function replaceWith(backup: Backup, before: LocalRecord[], settings: Settings, point: RestorePoint) {
+  const { expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans } = backup;
+  const rows = { expenses, chips, budgets, bills, accounts, goals, incomes, recurringIncomes, transfers, ledger, loans,
+    kv: [{ key: "settings", value: settings }, { key: RESTORE_POINT, value: point }] };
+  await db.replaceAll(DATA_STORES, rows, replacedChanges(before, recordsIn(rows)));
+  forgetUnsaved();
+  onQueued?.();
+  tellOtherTabs();
   await load();
-  reportReplaced(before);
+  runDue();
 }
 
 /** Everything as an Excel workbook: one sheet each for expenses, income, transfers, accounts, loans and people. */
@@ -1940,25 +2365,29 @@ export async function exportXLSX(): Promise<Blob> {
 }
 
 export function exportCSV(): string {
-  const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
   const cur = state.settings.currency.toLowerCase();
   const rows = [`date,amount_${cur},your_share_${cur},category,merchant,note,account,status,split_ways,source`];
   for (const e of state.expenses) {
-    rows.push([
+    rows.push(csvLine([
       new Date(e.occurredAt).toISOString(), (e.amount / 100).toFixed(2), (share(e) / 100).toFixed(2), e.category,
       e.merchant, e.note, e.account, e.pending ? "pending" : "confirmed", String(e.splitWays), e.source,
-    ].map(esc).join(","));
+    ]));
   }
   return rows.join("\n");
 }
 
+/** Deletes everything the person entered, here and in their account. How the app is set up stays. */
 export async function eraseAll() {
   const before = allRecords();
-  await db.replaceAll(DATA_STORES, {});
+  const { onboarded, currency, language, lockCredentialId, lockAfter } = state.settings;
+  const settings: Settings = { ...DEFAULT_SETTINGS, onboarded, currency, language, lockCredentialId, lockAfter };
+  const rows = { chips: DEFAULT_CHIPS, kv: [{ key: "settings", value: settings }] };
+  await db.replaceAll(DATA_STORES, rows, replacedChanges(before, recordsIn(rows)));
   await db.delete("kv", RESTORE_POINT);
-  set({ expenses: [], chips: [], budgets: [], bills: [], accounts: [], goals: [], incomes: [], recurringIncomes: [], transfers: [], ledger: [], loans: [], restorePointAt: null });
-  await seedChips();
-  reportReplaced(before);
+  forgetUnsaved();
+  onQueued?.();
+  tellOtherTabs();
+  await load();
 }
 
 // ---------- backup reminder ----------

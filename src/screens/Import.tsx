@@ -1,4 +1,5 @@
 import { track } from "../data/telemetry";
+import { fileTooBig, MAX_SHEET_ROWS } from "../core/limits";
 import { useMemo, useRef, useState } from "react";
 import {
   findSavedTable, findTable, guessBank, headerSignature, looksLikeTransfer, matchExisting, parseCsv, readTransactions,
@@ -49,7 +50,7 @@ async function readRows(file: File, password?: string): Promise<string[][]> {
   if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") return readPdf(file, password);
   if (!/\.(xlsx|xls|xlsm|ods)$/i.test(file.name)) return parseCsv(await file.text());
   const XLSX = await import("xlsx");
-  const book = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
+  const book = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true, sheetRows: MAX_SHEET_ROWS });
   const cell = (v: unknown) => {
     if (v instanceof Date) {
       // Written day-first, as the statement parser expects, whatever the spreadsheet's display format.
@@ -108,9 +109,12 @@ export function ImportSheet({ open, onClose }: { open: boolean; onClose: () => v
     setTable(null);
     setRows([]);
     try {
+      const large = fileTooBig(file, "statement");
+      if (large) { setError(large); return; }
       const r = await readRows(file, pass);
       setLocked(null);
       setPassword("");
+      if (r.length >= MAX_SHEET_ROWS - 1) { setError("This file has too many rows to read at once. Download the statement for a shorter period, then import that."); return; }
       // A layout the user set up before for this bank wins over Tally's own reading of the headers.
       const saved = findSavedTable(r, s.settings.importLayouts);
       const t = saved ?? findTable(r);

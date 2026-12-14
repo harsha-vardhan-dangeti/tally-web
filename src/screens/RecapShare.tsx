@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { showToast, useTally } from "../data/store";
 import { track } from "../data/telemetry";
 import { addMonths, monthLabel } from "../core/budget";
+import { budgetFor } from "../core/safeToSpend";
 import { recapData } from "../core/recap";
 import { dateLocale, t } from "../i18n";
 import { Sheet, Toggle } from "../ui/components";
@@ -22,8 +23,8 @@ export function RecapShare({ open, initial, onClose }: { open: boolean; initial:
 
   const now = new Date();
   const month = which === "this" ? now : addMonths(now, -1);
-  const data = useMemo(() => recapData(s.expenses, month, s.settings.monthlyBudget, now),
-    [s.expenses, s.settings.monthlyBudget, which, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const data = useMemo(() => recapData(s.expenses, month, budgetFor(s.settings, month), now),
+    [s.expenses, s.settings, which, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;

@@ -46,7 +46,7 @@ describe("regular income", () => {
   });
 
   it("is kept in backups and synced as its own kind of record", () => {
-    const b = parseBackup(JSON.stringify({ app: "tally", version: 1, expenses: [], recurringIncomes: [rule({ id: "r1" }), rule({ id: "bad", day: 31 })] }));
+    const b = parseBackup(JSON.stringify({ app: "tally", version: 1, expenses: [], recurringIncomes: [rule({ id: "r1" }), rule({ id: "bad", day: 32 })] }));
     expect(b.recurringIncomes.map((r) => r.id)).toEqual(["r1"]);
     expect(b.skipped).toBe(1);
     expect(toSyncData("recurringIncomes", rule({ id: "r1" }))).toMatchObject({ kind: "recurring_income", id: "r1" });

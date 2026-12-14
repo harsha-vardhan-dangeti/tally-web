@@ -4,8 +4,11 @@ import {
   setSettings, share, showToast, SOURCE_LABEL, undoRestore, updateExpense, useTally, type Expense,
 } from "../data/store";
 import { BackupError, parseBackup, type Backup } from "../data/backup";
+import { isProtected } from "../data/protectedBackup";
+import { fileTooBig } from "../core/limits";
+import { OpenBackup, ProtectBackup } from "../ui/BackupPassword";
 import { backupFileName, download, downloadBlob } from "../ui/download";
-import { addMonths, dayOfMonth, monthLabel, snapshot, startOfDay } from "../core/budget";
+import { addMonths, dayOfMonth, monthLabel, startOfDay } from "../core/budget";
 import { allCategories, categoryMeta, pickableCategories, type Category } from "../core/categories";
 import { CURRENCIES, currencySymbol, formatMoney, parsePaise } from "../core/money";
 import { LANGUAGES, t, type Lang } from "../i18n";
@@ -153,7 +156,7 @@ export function Recap({ open, onClose, onShare }: { open: boolean; onClose: () =
   if (!logged.has(d.getTime())) d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
   while (logged.has(d.getTime())) { streak++; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1); }
   const diff = snap.budget - snap.projected;
-  const projSnap = snapshot(snap.budget, snap.projected, 0, now);
+  const projected = snap.budget ? snap.projected / snap.budget : 0;
 
   return (
     <Sheet open={open} onClose={onClose} title={t("{month} so far", { month: monthLabel(now) })}
@@ -168,13 +171,13 @@ export function Recap({ open, onClose, onShare }: { open: boolean; onClose: () =
             </span>
             <div className="progress" style={{ display: "flex" }}>
               <div style={{ width: `${Math.min(snap.fractionUsed, 1) * 100}%`, background: "var(--accent)", borderRadius: 0 }} />
-              <div style={{ width: `${Math.max(Math.min(projSnap.fractionUsed, 1) - Math.min(snap.fractionUsed, 1), 0) * 100}%`,
+              <div style={{ width: `${Math.max(Math.min(projected, 1) - Math.min(snap.fractionUsed, 1), 0) * 100}%`,
                 background: "repeating-linear-gradient(135deg, var(--accent) 0 5px, transparent 5px 10px)", opacity: 0.6, borderRadius: 0 }} />
             </div>
             <div className="row between tiny t-muted num"><span>Spent {formatMoney(snap.spent)}</span><span>Budget {formatMoney(snap.budget)}</span></div>
           </>
         )}
-        <span className="tiny t-muted">Based on your daily average so far. Bills due later this month aren't included.</span>
+        <span className="tiny t-muted">Your everyday spending at today's pace, plus this month's bills, paid and still to come.</span>
       </div>
 
       {changes.length > 0 && (
@@ -215,6 +218,8 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
   const signedIn = useCloud().user !== null;
   const [budget, setBudget] = useState("");
   const [income, setIncome] = useState("");
+  const [reserve, setReserve] = useState("");
+  const [opened, setOpened] = useState({ monthlyBudget: 0, monthlyIncome: 0, reserve: 0 });
   const [seen, setSeen] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -222,22 +227,31 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
   const [rules, setRules] = useState(false);
   const [incoming, setIncoming] = useState<Backup | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [protecting, setProtecting] = useState(false);
+  const [sealed, setSealed] = useState<string | null>(null);
   const [usage, setUsage] = useState(usageAllowed);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Also after a restore: the form must show the new budget, or closing Settings would write the old one back.
+  const syncForm = () => {
+    const { monthlyBudget, monthlyIncome, reserve = 0 } = getState().settings;
+    setOpened({ monthlyBudget, monthlyIncome, reserve });
+    setBudget(monthlyBudget ? String(monthlyBudget / 100) : "");
+    setIncome(monthlyIncome ? String(monthlyIncome / 100) : "");
+    setReserve(reserve ? String(reserve / 100) : "");
+  };
   if (open !== seen) {
     setSeen(open);
     if (open) {
-      setBudget(s.settings.monthlyBudget ? String(s.settings.monthlyBudget / 100) : "");
-      setIncome(s.settings.monthlyIncome ? String(s.settings.monthlyIncome / 100) : "");
+      syncForm();
       setConfirmErase(false);
       setIncoming(null);
+      setProtecting(false);
+      setSealed(null);
     }
   }
-  // After a restore the form must show the new budget, or closing Settings would write the old one back.
-  const syncForm = () => {
-    const { monthlyBudget, monthlyIncome } = getState().settings;
-    setBudget(monthlyBudget ? String(monthlyBudget / 100) : "");
-    setIncome(monthlyIncome ? String(monthlyIncome / 100) : "");
+  const openBackup = (text: string) => {
+    try { setIncoming(parseBackup(text)); }
+    catch (err) { showToast(err instanceof BackupError ? err.message : "Couldn't read that file. Nothing on this device was changed."); }
   };
   const restore = async (backup: Backup) => {
     setRestoring(true);
@@ -253,7 +267,10 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
     }
   };
   const close = () => {
-    setSettings({ monthlyBudget: parsePaise(budget) ?? 0, monthlyIncome: parsePaise(income) ?? 0 });
+    // Only what was changed here: another tab may have changed the others since this opened.
+    const typed = { monthlyBudget: parsePaise(budget) ?? 0, monthlyIncome: parsePaise(income) ?? 0, reserve: parsePaise(reserve) ?? 0 };
+    const changed = Object.entries(typed).filter(([k, v]) => v !== opened[k as keyof typeof typed]);
+    if (changed.length) setSettings(Object.fromEntries(changed));
     onClose();
   };
   const stamp = new Date().toISOString().slice(0, 10);
@@ -267,7 +284,8 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
           <Field label={`${t("Monthly budget")} (${currencySymbol()})`}><input type="text" inputMode="numeric" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="55000" /></Field>
           <Field label={`${t("Monthly income")} (${currencySymbol()})`}><input type="text" inputMode="numeric" value={income} onChange={(e) => setIncome(e.target.value)} placeholder={t("optional")} /></Field>
         </div>
-        <p className="t-muted tiny" style={{ margin: 0 }}>{t("Safe to spend today = what's left ÷ days left. Leave rent out of the budget if you track it as a bill.")}</p>
+        <Field label={`${t("Keep aside each month")} (${currencySymbol()})`}><input type="text" inputMode="numeric" value={reserve} onChange={(e) => setReserve(e.target.value)} placeholder={t("optional")} /></Field>
+        <p className="t-muted tiny" style={{ margin: 0 }}>{t("Include rent and other bills in the budget. Tally holds back the ones still to come, and what you keep aside, then shares the rest over the days left.")}</p>
 
         <div className="row gap8">
           <Field label={t("Language")}>
@@ -318,7 +336,7 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
 
         <div className="card" style={{ background: "var(--surface-2)", padding: "0 14px" }}>
           <Toggle label={t("Share anonymous usage and crash reports")}
-            hint={t("Counts like “an expense was added” and error messages, to see what to fix. Never amounts, names, notes or merchants.")}
+            hint={t("Counts like “an expense was added” and where errors happen in the app, to see what to fix. Never amounts, names, notes or merchants.")}
             checked={usage} onChange={(v) => { setUsageAllowed(v); setUsage(v); }} />
         </div>
 
@@ -357,6 +375,7 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
             <button className="btn" onClick={() => { download(backupFileName(), exportJSON(), "application/json"); setSettings({ lastBackupAt: Date.now() }); }}>
               <Icon name="download" size={18} />Back up (JSON)
             </button>
+            <button className="btn" aria-expanded={protecting} onClick={() => { setSealed(null); setProtecting(!protecting); }}><Icon name="lock" size={18} />{t("Back up with a password")}</button>
             <button className="btn" onClick={() => fileRef.current?.click()}><Icon name="upload" size={18} />Restore</button>
             <button className="btn" onClick={() => download(`tally-${stamp}.csv`, exportCSV(), "text/csv")}>Export CSV</button>
             <button className="btn" onClick={async () => {
@@ -368,10 +387,17 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
               const f = e.target.files?.[0];
               e.target.value = "";
               if (!f) return;
-              try { setIncoming(parseBackup(await f.text())); }
-              catch (err) { showToast(err instanceof BackupError ? err.message : "Couldn't read that file. Nothing on this device was changed."); }
+              const large = fileTooBig(f, "backup");
+              if (large) { showToast(large); return; }
+              setIncoming(null);
+              setSealed(null);
+              setProtecting(false);
+              const text = await f.text();
+              if (isProtected(text)) setSealed(text); else openBackup(text);
             }} />
           </div>
+          {protecting && <ProtectBackup onDone={() => setProtecting(false)} />}
+          {sealed && <OpenBackup text={sealed} onCancel={() => setSealed(null)} onOpen={(json) => { setSealed(null); openBackup(json); }} />}
           {incoming && (
             <div className="card col gap8" style={{ background: "var(--warn-soft)" }} role="alertdialog" aria-label="Confirm restore">
               <span className="small t-strong" style={{ color: "var(--warn)" }}>Replace the data on this device?</span>
@@ -403,10 +429,13 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
           <button className="btn danger block" onClick={() => setConfirmErase(true)}>Delete all data</button>
         ) : (
           <div className="card col gap8" style={{ background: "var(--danger-soft)" }}>
-            <span className="small" style={{ color: "var(--danger)" }}>{signedIn ? "Delete every expense, bill, goal and account from this browser and from your account on all your devices? This can't be undone." : "Delete every expense, bill, goal and account? This can't be undone."}</span>
+            <span className="small" style={{ color: "var(--danger)" }}>{signedIn ? "Delete everything you've entered, including people, groups, categories and your UPI ID, from this browser and from your account on all your devices? This can't be undone." : "Delete everything you've entered, including people, groups, categories and your UPI ID? This can't be undone."}</span>
             <div className="row gap8">
               <button className="btn" onClick={() => setConfirmErase(false)}>Cancel</button>
-              <button className="btn primary" style={{ background: "var(--danger)" }} onClick={async () => { await eraseAll(); showToast("All data deleted"); setConfirmErase(false); }}>Delete everything</button>
+              <button className="btn primary" style={{ background: "var(--danger)" }} onClick={async () => {
+                try { await eraseAll(); syncForm(); showToast("All data deleted"); setConfirmErase(false); }
+                catch { showToast(t("Couldn't delete. Your data is still here. Try again.")); }
+              }}>Delete everything</button>
             </div>
           </div>
         )}

@@ -1,17 +1,3 @@
-export interface BudgetSnapshot {
-  budget: number;
-  spent: number;
-  spentToday: number;
-  left: number;
-  daysLeft: number; // counting today
-  safePerDay: number;
-  leftToday: number;
-  projected: number;
-  fractionUsed: number;
-  isOver: boolean;
-  hasBudget: boolean;
-}
-
 /**
  * The budget month. It starts on the 1st unless the person picked another day (Settings → Month
  * starts on, 1–28), for example the 25th when salary arrives then. Every "this month" in the app —
@@ -42,24 +28,6 @@ export function monthLabel(d: Date, locale?: string, withYear = false): string {
   const last = new Date(b.getFullYear(), b.getMonth(), b.getDate() - 1);
   const f = (x: Date) => x.toLocaleDateString(locale, { day: "numeric", month: "short" });
   return `${f(a)} – ${f(last)}${withYear ? ` ${last.getFullYear()}` : ""}`;
-}
-
-export function snapshot(budget: number, spent: number, spentToday: number, now: Date): BudgetSnapshot {
-  const day = dayOfMonth(now);
-  const dim = daysInMonth(now);
-  const daysLeft = Math.max(dim - day + 1, 1);
-  const availableFromToday = Math.max(budget - (spent - spentToday), 0);
-  const safePerDay = budget > 0 ? Math.floor(availableFromToday / daysLeft) : 0;
-  const leftToday = Math.max(safePerDay - spentToday, 0);
-  const projected = Math.floor((spent * dim) / Math.max(day, 1));
-  return {
-    budget, spent, spentToday,
-    left: budget - spent,
-    daysLeft, safePerDay, leftToday, projected,
-    fractionUsed: budget > 0 ? spent / budget : 0,
-    isOver: budget > 0 && spent > budget,
-    hasBudget: budget > 0,
-  };
 }
 
 /** 80 or 100 when an expense pushes spend across that share of the limit. */

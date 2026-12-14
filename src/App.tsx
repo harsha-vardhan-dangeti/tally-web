@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getState, handleUrlActions, load, runDueBills, runDueIncome, runDueCardPayments, runDueLoans, runDueTransfers, useTally, type Expense } from "./data/store";
+import { getState, handleUrlActions, load, runDue, useTally, type Expense } from "./data/store";
 import { Icon } from "./ui/icons";
 import { Sheet, ToastHost, UpdateBar, useLongPress } from "./ui/components";
 import { Home } from "./screens/Dashboard";
@@ -18,6 +18,7 @@ import { RecapShare, type RecapMonth } from "./screens/RecapShare";
 import { FeedbackSheet } from "./screens/Feedback";
 import { t } from "./i18n";
 import { ShellContext } from "./ui/ProfileMenu";
+import { Opening, StorageHelp, UnsavedBar } from "./ui/Storage";
 import { Sidebar } from "./ui/Sidebar";
 import { unlock } from "./screens/lock";
 import { startCloud } from "./data/cloud";
@@ -58,12 +59,13 @@ export function App() {
   useEffect(() => { void load(); }, []);
 
   // Signed in with Google: pick up the session and keep this device in step with the others.
-  useEffect(() => { if (s.ready) void startCloud(); }, [s.ready]);
+  // Bills that fell due are added after that, in case another device already added or changed them.
+  useEffect(() => { if (s.ready) void startCloud().finally(() => runDue()); }, [s.ready]);
 
   // Tally may stay open for days: when it comes back into view, add bills and income that fell due meanwhile.
   useEffect(() => {
     if (!s.ready) return;
-    const onVisible = () => { if (document.visibilityState === "visible") { runDueBills(); runDueIncome(); runDueLoans(); runDueTransfers(); runDueCardPayments(); } };
+    const onVisible = () => { if (document.visibilityState === "visible") runDue(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [s.ready]);
@@ -139,16 +141,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [sheet, detailId]);
 
-  if (!s.ready) {
-    return (
-      <div className="lock">
-        <span className="t-muted" style={{ maxWidth: 320 }}>
-          {dbBlocked ? "Tally is open in another tab or window. Close it to finish updating; this page continues on its own." : "Loading…"}
-        </span>
-      </div>
-    );
-  }
-  if (!s.settings.onboarded) return <Welcome />;
+  if (!s.ready) return s.problem ? <StorageHelp problem={s.problem} /> : <Opening blocked={dbBlocked} />;
+  if (!s.settings.onboarded) return <><UnsavedBar /><Welcome /></>;
 
   const pending = s.expenses.filter((e) => e.pending).length;
   // Inbox only matters when an iPhone Shortcut has captured something to review.
@@ -164,6 +158,7 @@ export function App() {
 
       <main className="main">
         <UpdateBar />
+        <UnsavedBar />
         {tab === "home" && (
           <Home onOpen={openDetail} onAdd={(day) => { setAddDate(day ?? null); setSheet("quickAdd"); }} onSearch={() => setSheet("search")}
             onRecap={() => setSheet("recap")} onInbox={() => setTab("inbox")} onSettings={() => setSheet("settings")} go={setTab} />

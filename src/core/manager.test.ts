@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { addMonths, dayOfMonth, daysInMonth, monthLabel, monthRange, periodBounds, setMonthStartDay, snapshot, weekRange } from "./budget";
+import { addMonths, dayOfMonth, daysInMonth, monthLabel, monthRange, periodBounds, setMonthStartDay, weekRange } from "./budget";
+import { snapshot } from "./safeToSpend";
 import { evaluate, parsePaise } from "./money";
 import { cardBill, cardCycle } from "./cards";
 import { dueInPeriod, monthlyEquivalent, nextDueDate, periodKey } from "./schedule";

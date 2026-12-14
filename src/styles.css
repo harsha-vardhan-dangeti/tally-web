@@ -114,6 +114,10 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
   border-radius: 16px; background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 600; }
 .update-bar .btn { min-height: 40px; }
 @media (max-width: 899px) { .update-bar { margin: 12px 16px 0; } }
+/* Stays in view while scrolling: what it says is the only copy of those changes. */
+.unsaved-bar { position: sticky; top: calc(8px + env(safe-area-inset-top)); z-index: 15; align-items: flex-start; padding: 14px 16px; background: var(--warn-soft); color: var(--warn); box-shadow: var(--shadow); }
+.unsaved-bar .small { font-weight: 500; color: var(--ink); }
+.unsaved-bar .btn { margin-top: 4px; }
 @container main (min-width: 940px) { .update-bar { max-width: 1096px; } }
 
 /* ---------- cards & controls ---------- */
@@ -142,7 +146,7 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
 .progress { height: 8px; border-radius: 4px; background: var(--fill); overflow: hidden; }
 .progress > div { height: 100%; border-radius: 4px; transition: width 0.3s ease; }
 
-input[type="text"], input[type="number"], input[type="search"], input[type="date"], input[type="datetime-local"], select, textarea {
+input[type="text"], input[type="password"], input[type="number"], input[type="search"], input[type="date"], input[type="datetime-local"], select, textarea {
   width: 100%; min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); padding: 10px 12px; font-size: 16px;
 }
 textarea { resize: vertical; line-height: 1.5; }
@@ -466,12 +470,20 @@ code.inline { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; ba
 .dash-hero .amount { font-size: clamp(40px, 11vw, 52px); letter-spacing: -0.035em; }
 .dash-hero .pill { background: var(--hero-fill); color: var(--hero-ink); }
 .dash-hero .btn { align-self: flex-start; }
+.hero-how { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; width: 100%; min-height: 44px; margin: -6px 0 -10px; padding: 0;
+  border: 0; background: none; color: var(--hero-muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.hero-how > span:empty { display: none; }
+.hero-how-link { color: var(--hero-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.hero-how:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; border-radius: 8px; }
+.rule { width: 100%; height: 1px; margin: 0; border: 0; background: var(--line); }
 .dash-hero:focus-visible { outline: 3px solid var(--brand); outline-offset: 3px; }
 .tally { width: 100%; height: 30px; display: block; }
 .tally line { stroke-width: 2.2; stroke-linecap: round; }
 .tally-gone { stroke: var(--hero-fill); }
 .tally-today { stroke: var(--brand); stroke-width: 3.4 !important; }
 .tally-left { stroke: var(--hero-ink); opacity: 0.9; }
+/* The text of a banner that can also be dismissed is a button of its own. */
+.banner > button.grow { min-height: 44px; padding: 6px 0; border: 0; background: none; text-align: left; }
 .banner.info { background: var(--brand-soft); color: var(--accent); }
 
 /* Home's cards flow down as many columns as fit (one on phones, up to three), each only as tall as
@@ -622,7 +634,6 @@ button.note-card:hover { background: var(--surface-2); }
 }
 .person-avatar.small { width: 32px; height: 32px; font-size: 13px; }
 .recap-banner { padding-right: 6px; }
-.recap-banner > button.grow { background: none; border: 0; color: inherit; font: inherit; text-align: left; min-height: 52px; padding: 0; cursor: pointer; }
 .recap-preview { border-radius: 18px; overflow: hidden; background: #161C2A; aspect-ratio: 1080 / 1350; width: 100%; max-width: 420px; align-self: center; }
 .recap-preview img { display: block; width: 100%; height: 100%; }
 .recap-placeholder { width: 100%; height: 100%; }

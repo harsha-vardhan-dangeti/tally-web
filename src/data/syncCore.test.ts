@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstSignInPlan, fromSyncData, nextCursor, pullFrom, rowsToApply, toSyncData, type RemoteRow } from "./syncCore";
+import { firstSignInPlan, fromSyncData, isRefusal, missedChanges, nextCursor, pullFrom, retryDelay, rowsToApply, toChange, toSyncData, type RemoteRow } from "./syncCore";
 
 const row = (over: Partial<RemoteRow>): RemoteRow => ({
   kind: "expense", record_id: "e1", data: { id: "e1" }, deleted: false,
@@ -76,5 +76,67 @@ describe("firstSignInPlan", () => {
     // if it still were, uploading it at changedAt 1 couldn't beat the newer deletion on the server.
     const plan = firstSignInPlan(local, [row({ record_id: "both", deleted: true, data: null })]);
     expect(plan.uploads.find((u) => u.key === "expense:both")?.changedAt).toBe(1);
+  });
+});
+
+describe("toChange", () => {
+  it("turns a save or a deletion into a queue entry, and skips what doesn't sync", () => {
+    expect(toChange("expenses", "e1", { id: "e1", amount: 5 }, 7)).toEqual({ key: "expense:e1", kind: "expense", record_id: "e1", data: { id: "e1", amount: 5 }, deleted: false, changedAt: 7 });
+    expect(toChange("expenses", "e1", null, 7)).toEqual({ key: "expense:e1", kind: "expense", record_id: "e1", data: null, deleted: true, changedAt: 7 });
+    expect(toChange("kv", "syncAccount", { key: "syncAccount" }, 7)).toBeNull();
+    expect(toChange("kv", "settings", null, 7)).toBeNull();
+  });
+});
+
+describe("missedChanges", () => {
+  const cursor = "2026-10-24T11:00:00.000Z";
+  const here = (id: string, amount = 1) => ({ store: "expenses" as const, value: { id, amount } });
+  const there = (id: string, amount = 1, over: Partial<RemoteRow> = {}) => row({ record_id: id, data: { amount, id }, ...over });
+  const run = (local: Parameters<typeof missedChanges>[0], remote: RemoteRow[], queued: string[] = []) =>
+    missedChanges(local, remote, { cursor, queued: new Set(queued), now: NOW });
+  const NOW = Date.parse("2026-10-24T13:00:00Z");
+
+  it("uploads a record the account has never seen, as the oldest possible edit", () => {
+    expect(run([here("a")], []).uploads).toMatchObject([{ key: "expense:a", changedAt: 1, deleted: false }]);
+  });
+  it("uploads an edit made here to a copy this device had already downloaded", () => {
+    expect(run([here("a", 2)], [there("a", 1)]).uploads).toMatchObject([{ key: "expense:a", data: { amount: 2 }, changedAt: NOW }]);
+  });
+  it("wins over the old copy even when this device's clock is behind", () => {
+    const ahead = "2026-10-24T13:05:00.000Z";
+    expect(run([here("a", 2)], [there("a", 1, { changed_at: ahead })]).uploads[0].changedAt).toBe(Date.parse(ahead) + 1);
+  });
+  it("leaves matching records alone, whatever order their fields are in", () => {
+    expect(run([{ store: "expenses", value: { id: "a", amount: 1, sub: undefined, tags: [{ x: 1, y: 2 }] } }],
+      [row({ record_id: "a", data: { tags: [{ y: 2, x: 1 }], amount: 1, id: "a" } })]).uploads).toEqual([]);
+  });
+  it("lets a change from another device that hasn't arrived here yet win", () => {
+    expect(run([here("a", 2)], [there("a", 3, { synced_at: "2026-10-24T12:00:00.000Z" })])).toEqual({ uploads: [], bringBack: [] });
+  });
+  it("never uploads something deleted on another device", () => {
+    expect(run([here("a")], [there("a", 1, { deleted: true, data: null })]).uploads).toEqual([]);
+  });
+  it("leaves out what is already queued", () => {
+    expect(run([here("a")], [], ["expense:a"]).uploads).toEqual([]);
+  });
+  it("brings back a record the account has and this device lost, unless its deletion is queued", () => {
+    expect(run([], [there("a")]).bringBack.map((r) => r.record_id)).toEqual(["a"]);
+    expect(run([], [there("a")], ["expense:a"]).bringBack).toEqual([]);
+  });
+});
+
+describe("when an upload fails", () => {
+  it("tells a refused record from a fault that will pass", () => {
+    expect(isRefusal({ code: "23514" }, 400)).toBe(true);
+    expect(isRefusal({ code: "22007" }, 400)).toBe(true);
+    expect(isRefusal({ code: "" }, 413)).toBe(true);
+    expect(isRefusal({ code: "PGRST303" }, 401)).toBe(false);
+    expect(isRefusal({ code: "42501" }, 403)).toBe(false);
+    expect(isRefusal({ code: "57014" }, 500)).toBe(false);
+    expect(isRefusal({ code: "" }, 503)).toBe(false);
+    expect(isRefusal({}, 0)).toBe(false);
+  });
+  it("waits longer each time, up to 15 minutes", () => {
+    expect([0, 1, 2, 3, 4, 5, 50].map(retryDelay)).toEqual([60_000, 60_000, 120_000, 240_000, 480_000, 900_000, 900_000]);
   });
 });

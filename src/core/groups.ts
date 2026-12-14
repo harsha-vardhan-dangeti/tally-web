@@ -1,5 +1,5 @@
 import { people, personKey, splitNames, type LedgerLine, type Person, type SplitExpense } from "./people";
-import { yourShare } from "./smartParser";
+import { equalShare, yourShare } from "./smartParser";
 
 /**
  * Splitwise-style groups, from your side: a bill only matters to you when you paid it or you're in
@@ -52,8 +52,8 @@ export function planGroupBill(amount: number, paidBy: string, among: string[], s
   const others = list.filter((n) => n !== "");
   const payer = paidBy.trim();
   if (you && list.length > 1) {
-    const each = yourShare(amount, list.length);
-    return { kind: "expense", splitWays: list.length, splitWith: others.join(", "), ...(payer ? { paidBy: payer } : {}), yourShare: each, each };
+    const each = equalShare(amount, list.length);
+    return { kind: "expense", splitWays: list.length, splitWith: others.join(", "), ...(payer ? { paidBy: payer } : {}), yourShare: yourShare(amount, list.length, payer), each };
   }
   if (you) return { kind: "expense", splitWays: 1, splitWith: "", ...(payer ? { paidBy: payer } : {}), yourShare: amount, each: amount };
   if (payer) return { kind: "none" };

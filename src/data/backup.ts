@@ -3,7 +3,8 @@ import { sanitizeRules } from "../core/rules";
 import { isCurrency } from "../core/money";
 import { isLang } from "../i18n";
 import type { LedgerKind } from "../core/people";
-import { readMethodAccounts, readScheduledTransfers, readSubcategories } from "./store";
+import { readBudgetHistory } from "../core/safeToSpend";
+import { readMethodAccounts, readMissed, readScheduledTransfers, readSubcategories } from "./store";
 import type {
   Account, AccountKind, Bill, CategoryBudget, Chip, Expense, Goal, Income, LedgerEntry, Loan, RecurringIncome, Settings, Source, SplitGroup, Transfer,
 } from "./store";
@@ -89,6 +90,9 @@ export function parseBackup(text: string): Backup {
   } catch {
     throw new BackupError("This file isn't a Tally backup. Choose a file named like tally-backup-2026-10-24.json.");
   }
+  if (isRow(data) && data.app === "tally" && data.protected !== undefined) {
+    throw new BackupError("This backup has a password. Open it with Restore and enter the password.");
+  }
   if (!isRow(data) || data.app !== "tally" || !Array.isArray(data.expenses)) {
     throw new BackupError("This file isn't a Tally backup. Choose a file named like tally-backup-2026-10-24.json.");
   }
@@ -122,6 +126,7 @@ export function parseBackup(text: string): Backup {
       ...(Number.isInteger(r.weekday) && (r.weekday as number) >= 0 && (r.weekday as number) <= 6 ? { weekday: r.weekday as number } : {}),
       ...(Number.isInteger(r.month) && (r.month as number) >= 0 && (r.month as number) <= 11 ? { month: r.month as number } : {}),
       ...(time(r.cancelledAt) ? { cancelledAt: time(r.cancelledAt)! } : {}),
+      ...readMissed(r.missed),
     };
   });
   const accounts = optionalRows<Account>(data.accounts, (r) => {
@@ -141,6 +146,8 @@ export function parseBackup(text: string): Backup {
       ...(paise(r.limit) ? { limit: r.limit as number } : {}),
       ...(id(r.payFrom) ? { payFrom: r.payFrom as string } : {}),
       ...(r.autoPay === true ? { autoPay: true } : {}),
+      ...(time(r.autoPaySince) ? { autoPaySince: time(r.autoPaySince)! } : {}),
+      ...(/^\d{4}-\d{1,2}-\d{1,2}$/.test(str(r.autoPaid)) ? { autoPaid: str(r.autoPaid) } : {}),
       ...(Number.isSafeInteger(r.invested) && (r.invested as number) >= 0 ? { invested: r.invested as number, investedAt: time(r.investedAt) ?? 0 } : {}) };
   });
   const goals = optionalRows<Goal>(data.goals, (r) => {
@@ -159,9 +166,9 @@ export function parseBackup(text: string): Backup {
 
   const recurringIncomes = optionalRows<RecurringIncome>(data.recurringIncomes, (r) => {
     const rowId = id(r.id), amount = paise(r.amount), day = int(r.day, 0);
-    if (!rowId || !amount || day < 1 || day > 28) return null;
+    if (!rowId || !amount || day < 1 || day > 31) return null;
     return { id: rowId, amount, day, source: str(r.source), account: str(r.account), note: str(r.note),
-      autoLog: r.autoLog !== false, lastLoggedMonth: str(r.lastLoggedMonth) };
+      autoLog: r.autoLog !== false, lastLoggedMonth: str(r.lastLoggedMonth), ...readMissed(r.missed) };
   });
 
   const transfers = optionalRows<Transfer>(data.transfers, (r) => {
@@ -186,12 +193,14 @@ export function parseBackup(text: string): Backup {
     if (!rowId || !str(r.name) || !principal || !emi || months < 1 || months > 600 || firstDueAt === null || ratePct === null) return null;
     return { id: rowId, name: str(r.name), lender: str(r.lender), principal, ratePct, months, emi, firstDueAt,
       category: category(r.category), account: str(r.account), autoLog: bool(r.autoLog), lastLoggedMonth: str(r.lastLoggedMonth),
-      createdAt: time(r.createdAt) ?? firstDueAt, ...(id(r.fromExpense) ? { fromExpense: r.fromExpense as string } : {}) };
+      createdAt: time(r.createdAt) ?? firstDueAt, ...(id(r.fromExpense) ? { fromExpense: r.fromExpense as string } : {}), ...readMissed(r.missed) };
   });
 
   const settings: Partial<Settings> = {};
   if (typeof s.onboarded === "boolean") settings.onboarded = s.onboarded;
   if (Number.isSafeInteger(s.monthlyBudget) && (s.monthlyBudget as number) >= 0) settings.monthlyBudget = s.monthlyBudget as number;
+  if (Number.isSafeInteger(s.reserve) && (s.reserve as number) >= 0) settings.reserve = s.reserve as number;
+  Object.assign(settings, readBudgetHistory(s.budgetHistory));
   if (Number.isSafeInteger(s.monthlyIncome) && (s.monthlyIncome as number) >= 0) settings.monthlyIncome = s.monthlyIncome as number;
   if (typeof s.defaultAccount === "string" && s.defaultAccount) settings.defaultAccount = s.defaultAccount;
   if (isCurrency(s.currency)) settings.currency = s.currency;

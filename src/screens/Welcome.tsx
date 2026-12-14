@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { setSettings, useTally } from "../data/store";
 import { cloudAvailable, useCloud } from "../data/cloud";
-import { dayOfMonth, daysInMonth, snapshot } from "../core/budget";
+import { dayOfMonth, daysInMonth } from "../core/budget";
+import { snapshot } from "../core/safeToSpend";
 import { CURRENCIES, formatMoney, parsePaise } from "../core/money";
 import { LANGUAGES, t, type Lang } from "../i18n";
 import { Icon } from "../ui/icons";
@@ -95,7 +96,7 @@ export function Welcome() {
               <button type="button" className="btn ghost small-btn welcome-back" onClick={() => setLocal(false)}><Icon name="back" size={14} />{t("Back")}</button>
             )}
             <h1 className="display">{t("What's your monthly budget?")}</h1>
-            <p className="t-muted">{t("Tally divides what's left by the days left, so you always know today's number. Leave out rent if you'll add it as a bill.")}</p>
+            <p className="t-muted">{t("Tally divides what's left by the days left, so you always know today's number. Include rent and other bills: Tally holds them back until they're paid.")}</p>
             <div className="welcome-budget-row">
               <label className="field grow">
                 <span>{t("Monthly budget")}</span>

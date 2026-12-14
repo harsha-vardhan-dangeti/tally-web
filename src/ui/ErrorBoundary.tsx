@@ -24,7 +24,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
         <div className="col gap16" style={{ alignItems: "center", maxWidth: 420 }}>
           <h2>Tally hit a problem</h2>
           <p className="t-muted" style={{ margin: 0 }}>
-            Your expenses are still saved on this device. Reload to try again.
+            What you'd saved is still on this device. Reload to try again.
             {canBackUp && " If it keeps happening, download a backup first."}
           </p>
           <div className="row gap8 wrap" style={{ justifyContent: "center" }}>
@@ -33,7 +33,6 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
               <button className="btn" onClick={() => download(backupFileName(), exportJSON(), "application/json")}>Download backup</button>
             )}
           </div>
-          <code className="inline t-muted">{this.state.error.message}</code>
         </div>
       </div>
     );

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  billOverdue, billPaid, budgetSpent, cancelBill, cancelledSavings, chargedAfterCancel, deleteBill, restartBill, deleteBudget, deleteGoal, deleteRecurringIncome, dismissRecurring, logBill, logRecurringIncome, monthSpent, nextDue,
+  billOverdue, billPaid, billsIn, budgetSpent, cancelBill, cancelledSavings, chargedAfterCancel, deleteBill, restartBill, deleteBudget, deleteGoal, deleteRecurringIncome, dismissRecurring, logBill, logRecurringIncome, monthSpent, nextDue,
   recurringSuggestions, runDueBills, runDueIncome, saveBill, saveBudget, saveGoal, saveRecurringIncome, showToast, uid, useTally,
   deleteLoan, emiThisMonth, logEmi, runDueLoans, saveLoan, accountNamed, likelyAccount, liveBalance, scheduledFlows, type ScheduledFlow,
   type Bill, type Goal, type Loan, type RecurringIncome,
@@ -39,6 +39,7 @@ export function Plan() {
   const due14 = upcoming.filter((b) => nextDue(b).getTime() - now.getTime() < 14 * 86_400_000).reduce((t, b) => t + b.amount, 0);
   const overall = s.settings.monthlyBudget;
   const spent = monthSpent(s.expenses, now);
+  const stillDue = billsIn(s, now).due;
   const unbudgeted = pickableCategories().filter((c) => !s.budgets.some((b) => b.category === c));
   const found = useMemo(() => recurringSuggestions(s, now.getTime()), [s.expenses, s.bills, s.settings.dismissedRecurring]); // eslint-disable-line react-hooks/exhaustive-deps
   const foundMonthly = found.filter((r) => !r.maybeStopped).reduce((t, r) => t + r.monthlyCost, 0);
@@ -56,7 +57,10 @@ export function Plan() {
         <div className="section-title"><span>{t("Budgets")}</span></div>
         <div className="card col gap16">
           {overall > 0 && (
-            <BudgetLine label="Overall" spent={spent} limit={overall} />
+            <div className="col gap4">
+              <BudgetLine label="Overall" spent={spent} limit={overall} />
+              {stillDue > 0 && <span className="tiny t-muted">{t("{amount} held back for bills still to come.", { amount: formatMoney(stillDue) })}</span>}
+            </div>
           )}
           {[...s.budgets].sort((a, b) => a.category.localeCompare(b.category)).map((b) => (
             <button key={b.category} onClick={() => setBudgetCat(b.category)} style={{ border: 0, background: "none", padding: 0, textAlign: "left" }}>
@@ -208,7 +212,7 @@ export function Plan() {
                 <span className="t-strong ellipsis">{r.source || "Income"}</span>
                 <span className="tiny t-muted">
                   On the {ordinal(r.day)}
-                  {r.lastLoggedMonth === monthKey(now) ? " · received this month" : r.day <= now.getDate() ? " · not in income yet" : r.autoLog ? " · adds on the day" : ""}
+                  {r.lastLoggedMonth === monthKey(now) ? " · received this month" : dueInPeriod({ day: r.day }, now).getTime() <= now.getTime() ? " · not in income yet" : r.autoLog ? " · adds on the day" : ""}
                 </span>
               </span>
               <span className="t-strong num in">+{formatMoney(r.amount)}</span>
@@ -369,12 +373,15 @@ function CancelledRow({ bill, onOpen }: { bill: Bill; onOpen: () => void }) {
   );
 }
 
+const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
+const SHORT_MONTHS = "In shorter months it falls on the last day.";
+
 function BillEditor({ value, onClose }: { value: Bill | "new" | null; onClose: () => void }) {
   const s = useTally();
   const bill = value && value !== "new" ? value : null;
   const blank = () => {
     const d = new Date();
-    return { name: "", amount: "", every: "month" as Every, day: d.getDate() > 28 ? 1 : d.getDate(), weekday: d.getDay(), month: d.getMonth(),
+    return { name: "", amount: "", every: "month" as Every, day: d.getDate(), weekday: d.getDay(), month: d.getMonth(),
       // Bills are usually debited from a bank: start on the account other bills use, not "UPI".
       category: "bills" as Category, account: likelyAccount(s, s.bills.map((b) => b.account)), isSubscription: false, autoLog: true, logNow: true, alreadyIn: false };
   };
@@ -410,6 +417,7 @@ function BillEditor({ value, onClose }: { value: Bill | "new" | null; onClose: (
       ...(f.every === "week" ? { weekday: f.weekday } : {}),
       ...(f.every === "year" ? { month: f.month } : {}),
       ...(bill?.cancelledAt ? { cancelledAt: bill.cancelledAt } : {}),
+      ...(bill?.missed && !changedRepeat ? { missed: bill.missed } : {}),
       // A new (or re-scheduled) bill already due this period counts as paid unless "log now" is on; then it's logged below.
       lastLoggedMonth: bill && !changedRepeat ? bill.lastLoggedMonth : (askLogNow && f.logNow) || !billOverdue(draft, now) ? "" : periodKey(repeat, now),
     };
@@ -451,12 +459,13 @@ function BillEditor({ value, onClose }: { value: Bill | "new" | null; onClose: (
             )}
             <Field label="Due day">
               <select value={f.day} onChange={(e) => setF({ ...f, day: Number(e.target.value) })}>
-                {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{d}</option>)}
+                {MONTH_DAYS.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
             </Field>
           </>
         )}
       </div>
+      {f.every !== "week" && f.day > 28 && <p className="t-muted tiny" style={{ margin: 0 }}>{SHORT_MONTHS}</p>}
       <div className="row gap8">
         <Field label="Category">
           <CategorySelect label="Category" value={f.category} onChange={(category) => setF({ ...f, category })} />
@@ -596,17 +605,17 @@ function RegularIncomeEditor({ value, onClose }: { value: RecurringIncome | "new
     const bank = s.accounts.find((a) => a.kind === "bank")?.name ?? "Bank";
     setF(rule
       ? { source: rule.source, amount: String(rule.amount / 100), day: rule.day, account: rule.account, note: rule.note, autoLog: rule.autoLog, logNow: false, toBalance: false }
-      : { source: "Salary", amount: "", day: Math.min(new Date().getDate(), 28), account: bank, note: "", autoLog: true, logNow: true, toBalance: false });
+      : { source: "Salary", amount: "", day: new Date().getDate(), account: bank, note: "", autoLog: true, logNow: true, toBalance: false });
   }
   const p = parsePaise(f.amount);
   const now = new Date();
   const monthName = now.toLocaleDateString([], { month: "long" });
   const receivedThisMonth = rule?.lastLoggedMonth === monthKey(now);
   // A new regular income whose day has already come this month: offer to add this month's too.
-  const askLogNow = !rule && f.day <= now.getDate();
+  const askLogNow = !rule && dueInPeriod({ day: f.day }, now).getTime() <= now.getTime();
   // This month's lands on its day; if the account's balance was set after that, it's taken to be in it already.
   const into = accountNamed(s, f.account);
-  const thisMonthAt = new Date(now.getFullYear(), now.getMonth(), f.day, 12).getTime();
+  const thisMonthAt = dueInPeriod({ day: f.day }, now).getTime();
   const beforeBalance = askLogNow && f.logNow && !!into?.tracked && Math.min(thisMonthAt, now.getTime()) <= into.updatedAt;
   // Set up mid-month: this month's may already be in the balance you entered.
   const save = () => {
@@ -614,6 +623,7 @@ function RegularIncomeEditor({ value, onClose }: { value: RecurringIncome | "new
     const saved: RecurringIncome = {
       id: rule?.id ?? uid(), source: f.source.trim(), amount: p, day: f.day, account: f.account.trim(), note: f.note.trim(), autoLog: f.autoLog,
       lastLoggedMonth: rule?.lastLoggedMonth ?? (askLogNow && !f.logNow ? monthKey(now) : ""),
+      ...(rule?.missed ? { missed: rule.missed } : {}),
     };
     saveRecurringIncome(saved);
     if (askLogNow && f.logNow) {
@@ -639,10 +649,11 @@ function RegularIncomeEditor({ value, onClose }: { value: RecurringIncome | "new
         <Field label={`Amount (${currencySymbol()})`}><input type="text" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} placeholder="120000" /></Field>
         <Field label="Arrives on">
           <select value={f.day} onChange={(e) => setF({ ...f, day: Number(e.target.value) })}>
-            {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{ordinal(d)}</option>)}
+            {MONTH_DAYS.map((d) => <option key={d} value={d}>{ordinal(d)}</option>)}
           </select>
         </Field>
       </div>
+      {f.day > 28 && <p className="t-muted tiny" style={{ margin: 0 }}>{SHORT_MONTHS}</p>}
       <PaidFrom label="Received in" value={f.account} onChange={(account) => setF({ ...f, account })} />
       <AccountNote name={f.account} what="Each payment added to income" incoming />
       <div>
@@ -719,7 +730,7 @@ function LoanEditor({ value, onClose }: { value: Loan | "new" | null; onClose: (
       if (due && due.getTime() <= now.getTime()) lastLoggedMonth = monthKey(now);
     }
     const saved: Loan = {
-      id: loan?.id ?? uid(), name: f.name.trim(), lender: f.lender.trim(), principal: principal!, ratePct: rate!, months, emi, firstDueAt,
+      ...loan, id: loan?.id ?? uid(), name: f.name.trim(), lender: f.lender.trim(), principal: principal!, ratePct: rate!, months, emi, firstDueAt,
       category: f.category, account: f.account, autoLog: f.autoLog, lastLoggedMonth,
       createdAt: loan?.createdAt ?? Date.now(),
     };

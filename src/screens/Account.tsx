@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cloudAvailable, deleteAccount, signInWithGoogle, signOut, syncNow, useCloud, type CloudState, type CloudUser } from "../data/cloud";
+import { cloudAvailable, deleteAccount, resolveOtherAccount, signInWithGoogle, signOut, syncNow, useCloud, type CloudState, type CloudUser } from "../data/cloud";
 import { exportJSON, showToast } from "../data/store";
 import { backupFileName, download } from "../ui/download";
 import { Icon } from "../ui/icons";
@@ -44,13 +44,23 @@ export function syncStatus(c: CloudState): { icon: string; text: string; tone: "
   return c.status === "syncing" ? { icon: "repeat", text: "Syncing…", tone: "" }
     : c.status === "offline" ? { icon: "alert", text: c.pending ? `Offline. ${c.pending} change${c.pending === 1 ? "" : "s"} will upload when you're back online.` : "Offline. Changes will sync when you're back online.", tone: "warn" }
     : c.status === "error" ? { icon: "alert", text: c.message ?? "Sync failed.", tone: "danger" }
+    : c.refused.length ? { icon: "alert", text: `${c.refused.length} change${c.refused.length === 1 ? "" : "s"} couldn't upload`, tone: "warn" }
     : { icon: "check", text: c.lastSyncedAt ? `Synced ${ago(c.lastSyncedAt)}` : "Synced", tone: "good" };
 }
+
+export const signOutText = (c: CloudState) => c.otherAccount
+  ? "Sign out? The data in this browser stays here for the account it belongs to."
+  : "Sign out? Tally checks that everything is in your account, then removes it from this browser. It comes back when you sign in again.";
+
+/** Why Tally won't sign out yet. */
+export const notUploadedText = (pending: number) => pending === 0
+  ? "Tally couldn't check that everything here is in your account. Connect to the internet and try again, or download a backup first."
+  : `${pending} change${pending === 1 ? " hasn't" : "s haven't"} uploaded yet. Signing out now loses ${pending === 1 ? "it" : "them"}. Try again when you're online, or download a backup first.`;
 
 /** Settings → Account: sign in to sync, see sync status, sign out. Hidden when the build has no Supabase. */
 export function AccountSection() {
   const c = useCloud();
-  const [confirm, setConfirm] = useState<null | "ask" | "delete" | { pending: number }>(null);
+  const [confirm, setConfirm] = useState<null | "ask" | "delete" | "add" | "remove" | { pending: number }>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (!cloudAvailable) return null;
@@ -64,6 +74,7 @@ export function AccountSection() {
         </p>
         <GoogleButton />
         {c.message && <p className="small" style={{ margin: 0, color: "var(--danger)" }}>{c.message}</p>}
+        {c.pending > 0 && <p className="small" style={{ margin: 0 }}>{c.pending} change{c.pending === 1 ? "" : "s"} will upload when you sign in.</p>}
       </div>
     );
   }
@@ -89,9 +100,37 @@ export function AccountSection() {
           </div>
         </div>
         <p className={`sync-status ${status.tone}`} role="status"><Icon name={status.icon} size={14} stroke={2.4} />{status.text}</p>
+        {c.refused.length > 0 && (
+          <p className="small" style={{ margin: 0 }}>
+            {c.refused.slice(0, 3).join(", ")}{c.refused.length > 3 ? ` and ${c.refused.length - 3} more` : ""}: saved on this device, but not in your account. Everything else is syncing.
+          </p>
+        )}
+        {c.otherAccount && confirm === null && (
+          <div className="col gap8">
+            <span className="small">Sign out to leave it for that account, or choose what to do with it.</span>
+            <div className="row gap8 wrap">
+              <button className="btn" onClick={() => download(backupFileName(), exportJSON(), "application/json")}><Icon name="download" size={18} />Download a backup</button>
+              <button className="btn" onClick={() => setConfirm("add")}>Add it to this account</button>
+              <button className="btn danger" onClick={() => setConfirm("remove")}>Remove it from this browser</button>
+            </div>
+          </div>
+        )}
+        {(confirm === "add" || confirm === "remove") && (
+          <div className="col gap8">
+            <span className="small">{confirm === "add"
+              ? `Copy everything in this browser into ${c.user.email}?`
+              : "Remove this data from this browser? Changes that never reached the other account are lost."}</span>
+            <div className="row gap8">
+              <button className="btn" onClick={() => setConfirm(null)} disabled={busy}>Cancel</button>
+              <button className={`btn ${confirm === "add" ? "primary" : "danger"}`} disabled={busy} onClick={async () => {
+                setBusy(true); await resolveOtherAccount(confirm); setBusy(false); setConfirm(null);
+              }}>{confirm === "add" ? "Add it" : "Remove it"}</button>
+            </div>
+          </div>
+        )}
         {confirm === null && (
           <div className="row gap8 wrap">
-            <button className="btn" onClick={() => void syncNow()} disabled={c.status === "syncing"}>Sync now</button>
+            <button className="btn" onClick={() => void syncNow()} disabled={c.status === "syncing"}>{c.refused.length || c.status === "error" ? "Try again" : "Sync now"}</button>
             <button className="btn" onClick={() => setConfirm("ask")}>Sign out</button>
             <button className="btn ghost danger-text" onClick={() => { setDeleteError(null); setConfirm("delete"); }}>Delete account</button>
           </div>
@@ -120,7 +159,7 @@ export function AccountSection() {
         )}
         {confirm === "ask" && (
           <div className="col gap8">
-            <span className="small">Sign out? Tally's data is removed from this browser. It stays in your account and comes back when you sign in again.</span>
+            <span className="small">{signOutText(c)}</span>
             <div className="row gap8">
               <button className="btn" onClick={() => setConfirm(null)} disabled={busy}>Cancel</button>
               <button className="btn primary" onClick={() => doSignOut(false)} disabled={busy}>{busy ? "Signing out…" : "Sign out"}</button>
@@ -130,7 +169,7 @@ export function AccountSection() {
         {confirm !== null && typeof confirm === "object" && (
           <div className="col gap8">
             <span className="small" style={{ color: "var(--danger)" }}>
-              {confirm.pending} change{confirm.pending === 1 ? " hasn't" : "s haven't"} uploaded yet. Signing out now loses {confirm.pending === 1 ? "it" : "them"}. Connect to the internet and try again to keep {confirm.pending === 1 ? "it" : "them"}.
+              {notUploadedText(confirm.pending)}
             </span>
             <div className="row gap8">
               <button className="btn" onClick={() => setConfirm(null)} disabled={busy}>Stay signed in</button>

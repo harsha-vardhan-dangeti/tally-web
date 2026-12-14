@@ -6,6 +6,7 @@ import {
   expensesIn, GROUP_LABEL, groupSpending, incomeBySource, incomesIn, monthlyCashFlow, PERIOD_LABEL, periodRange, savingsRate,
   type GroupBy, type Period, type ReportFilter,
 } from "../core/reports";
+import { csvLine } from "../core/csv";
 import { formatMoney } from "../core/money";
 import { CategoryIcon, Icon } from "../ui/icons";
 import { Empty } from "../ui/components";
@@ -80,9 +81,8 @@ export function Reports({ onOpen }: { onOpen?: (e: Expense) => void }) {
   }, [received, groups, groupBy, totalIn, spendingTotal]);
 
   const exportCsv = () => {
-    const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-    const lines = [[GROUP_LABEL[groupBy], "Spent (INR)", "Share", "Expenses"].join(",")];
-    for (const g of groups) lines.push([esc(g.label), (g.total / 100).toFixed(2), `${Math.round(g.share * 100)}%`, String(g.count)].join(","));
+    const lines = [[GROUP_LABEL[groupBy], `Spent (${s.settings.currency})`, "Share", "Expenses"].join(",")];
+    for (const g of groups) lines.push(csvLine([g.label, (g.total / 100).toFixed(2), `${Math.round(g.share * 100)}%`, String(g.count)]));
     download(`tally-report-${isoDay(range[0])}-to-${isoDay(new Date(range[1].getTime() - 1))}.csv`, lines.join("\n"), "text/csv");
   };
 

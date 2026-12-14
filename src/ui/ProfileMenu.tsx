@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { signOut, syncNow, useCloud } from "../data/cloud";
-import { Avatar, syncStatus } from "../screens/Account";
+import { Avatar, notUploadedText, signOutText, syncStatus } from "../screens/Account";
 import { Icon } from "./icons";
 import { t } from "../i18n";
 
@@ -69,7 +69,7 @@ export function ProfileButton() {
             </div>
           ) : confirm === "ask" ? (
             <div className="col gap8">
-              <span className="small">Sign out? Tally's data is removed from this browser. It stays in your account and comes back when you sign in again.</span>
+              <span className="small">{signOutText(c)}</span>
               <div className="row gap8">
                 <button className="btn" onClick={() => setConfirm(null)} disabled={busy}>Cancel</button>
                 <button className="btn primary" onClick={() => void out(false)} disabled={busy}>{busy ? "Signing out…" : "Sign out"}</button>
@@ -78,7 +78,7 @@ export function ProfileButton() {
           ) : (
             <div className="col gap8">
               <span className="small" style={{ color: "var(--danger)" }}>
-                {confirm.pending} change{confirm.pending === 1 ? " hasn't" : "s haven't"} uploaded yet. Signing out now loses {confirm.pending === 1 ? "it" : "them"}.
+                {notUploadedText(confirm.pending)}
               </span>
               <div className="row gap8">
                 <button className="btn" onClick={() => setConfirm(null)} disabled={busy}>Stay signed in</button>

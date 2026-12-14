@@ -27,6 +27,20 @@ export function dueDate(firstDueAt: number, k: number): Date {
   return new Date(y, m, Math.min(first.getDate(), last), 12);
 }
 
+/**
+ * EMI dates up to today in months after `lastMonth` ("2026-11", the last one added). With none added
+ * yet, those since the loan was entered, and this month's.
+ */
+export function emisSince(l: LoanTerms & { createdAt: number }, lastMonth: string, now: Date): Date[] {
+  const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  const out: Date[] = [];
+  for (let k = 0; k < paidCount(l, now.getTime()); k++) {
+    const d = dueDate(l.firstDueAt, k);
+    if (lastMonth ? key(d) > lastMonth : d.getTime() >= l.createdAt || key(d) === key(now)) out.push(d);
+  }
+  return out.slice(-53);
+}
+
 /** EMIs whose date has come by `at` (counting the whole of that day). */
 export function paidCount(l: LoanTerms, at: number): number {
   const endOfDay = new Date(at);

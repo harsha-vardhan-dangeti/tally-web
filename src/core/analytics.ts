@@ -32,6 +32,8 @@ export interface MonthStats {
   total: number;
   count: number;
   dailyAvg: number;
+  /** The part of `total` that was bills and EMIs. */
+  billsPaid: number;
   /** Month-end estimate at the current daily average; null for finished months. */
   projected: number | null;
   /** Days with nothing spent, not counting today while it's still going. */
@@ -39,7 +41,11 @@ export interface MonthStats {
   biggest: Expense | null;
 }
 
-export function monthStats(expenses: Expense[], month: Date, now: Date): MonthStats {
+/** This month's bills (see commitments in store.ts): they're due once, so they don't set the daily pace. */
+export interface Bills { paidIds: Set<string>; due: number; reserve: number }
+const NO_BILLS: Bills = { paidIds: new Set(), due: 0, reserve: 0 };
+
+export function monthStats(expenses: Expense[], month: Date, now: Date, bills: Bills = NO_BILLS): MonthStats {
   const [start, end] = monthRange(month);
   const list = spendIn(expenses, start, end);
   const days = daysInMonth(month);
@@ -53,11 +59,13 @@ export function monthStats(expenses: Expense[], month: Date, now: Date): MonthSt
     dailyCount[i]++;
   }
   const total = sum(list);
+  const billsPaid = sum(list.filter((e) => bills.paidIds.has(e.id)));
   const finishedDays = isCurrent ? elapsed - 1 : days;
   return {
     month: start, isCurrent, days, elapsed, daily, dailyCount, total, count: list.length,
     dailyAvg: Math.round(total / Math.max(elapsed, 1)),
-    projected: isCurrent ? Math.round((total * days) / Math.max(elapsed, 1)) : null,
+    billsPaid,
+    projected: isCurrent ? Math.round(((total - billsPaid) * days) / Math.max(elapsed, 1)) + billsPaid + bills.due : null,
     noSpendDays: daily.slice(0, Math.max(finishedDays, 0)).filter((v) => v === 0).length,
     biggest: [...list].sort((a, b) => amount(b) - amount(a))[0] ?? null,
   };
@@ -181,8 +189,8 @@ export interface Insight {
 }
 
 /** Up to four plain-language observations, most actionable first. */
-export function insights(expenses: Expense[], month: Date, now: Date, budget: number, budgets: CategoryBudget[]): Insight[] {
-  const stats = monthStats(expenses, month, now);
+export function insights(expenses: Expense[], month: Date, now: Date, budget: number, budgets: CategoryBudget[], bills: Bills = NO_BILLS): Insight[] {
+  const stats = monthStats(expenses, month, now, bills);
   const out: Insight[] = [];
   const monthName = stats.month.toLocaleDateString([], { month: "long" });
   const lastDay = new Date(stats.month.getFullYear(), stats.month.getMonth(), stats.month.getDate() + stats.days - 1)
@@ -191,14 +199,17 @@ export function insights(expenses: Expense[], month: Date, now: Date, budget: nu
   // 1. Where the month is heading against the budget.
   if (stats.isCurrent && budget > 0 && stats.projected !== null && stats.total > 0) {
     const daysLeft = stats.days - stats.elapsed + 1;
-    const spentBeforeToday = stats.total - stats.daily[stats.elapsed - 1];
-    const perDay = Math.max(Math.floor((budget - spentBeforeToday) / daysLeft), 0);
+    const [from] = monthRange(now);
+    const today = sum(spendIn(expenses, startOfDay(now), new Date(from.getFullYear(), from.getMonth() + 1, from.getDate())).filter((e) => !bills.paidIds.has(e.id)));
+    const perDay = Math.max(Math.floor((budget - (stats.total - today) - bills.due - bills.reserve) / daysLeft), 0);
+    const fixed = stats.billsPaid + bills.due;
+    const pace = `At ${formatMoney(Math.round((stats.total - stats.billsPaid) / Math.max(stats.elapsed, 1)))} a day${fixed ? `, plus ${formatMoney(fixed)} of bills,` : ""}`;
     if (stats.projected > budget) {
       out.push({ tone: "warn", title: `On pace to go ${formatMoney(stats.projected - budget)} over budget`,
-        detail: `At ${formatMoney(stats.dailyAvg)} a day you'll reach ${formatMoney(stats.projected)} by ${lastDay}. Keep to ${formatMoney(perDay)} a day to finish on budget.` });
+        detail: `${pace} you'll reach ${formatMoney(stats.projected)} by ${lastDay}. Keep to ${formatMoney(perDay)} a day to finish on budget.` });
     } else {
       out.push({ tone: "good", title: `On pace to finish ${formatMoney(budget - stats.projected)} under budget`,
-        detail: `At ${formatMoney(stats.dailyAvg)} a day you'll reach about ${formatMoney(stats.projected)} by ${lastDay}.` });
+        detail: `${pace} you'll reach about ${formatMoney(stats.projected)} by ${lastDay}.` });
     }
   } else if (!stats.isCurrent && budget > 0 && stats.total > 0) {
     const diff = budget - stats.total;

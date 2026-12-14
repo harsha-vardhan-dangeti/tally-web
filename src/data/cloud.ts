@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { db, STORES, type StoreName } from "./db";
-import { allRecords, load, onLocalChange } from "./store";
+import { db, STORES } from "./db";
+import { allRecords, forgetUnsaved, getState, load, onLocalChange, runDue, tellOtherTabs } from "./store";
 import {
-  changeKey, firstSignInPlan, fromSyncData, KIND_OF, nextCursor, pullFrom, rowsToApply, STORE_OF, toSyncData,
+  firstSignInPlan, fromSyncData, isRefusal, missedChanges, nextCursor, pullFrom, retryDelay, rowsToApply, STORE_OF,
   type Change, type RemoteRow,
 } from "./syncCore";
 
@@ -31,9 +31,13 @@ export interface CloudState {
   /** Changes on this device not uploaded yet. */
   pending: number;
   message: string | null;
+  /** Names of the changes the server refused. They stay queued until the person tries again. */
+  refused: string[];
+  /** This browser holds another account's data, so nothing syncs until the person decides. */
+  otherAccount: boolean;
 }
 
-let cloud: CloudState = { user: null, status: "signed-out", lastSyncedAt: null, pending: 0, message: null };
+let cloud: CloudState = { user: null, status: "signed-out", lastSyncedAt: null, pending: 0, message: null, refused: [], otherAccount: false };
 const listeners = new Set<() => void>();
 const setCloud = (patch: Partial<CloudState>) => { cloud = { ...cloud, ...patch }; listeners.forEach((l) => l()); };
 export function useCloud(): CloudState {
@@ -54,14 +58,6 @@ async function getClient(): Promise<SupabaseClient> {
   });
   return client;
 }
-
-const hasStoredSession = () => {
-  try {
-    return Object.keys(localStorage).some((k) => k.startsWith("sb-") && k.endsWith("-auth-token"));
-  } catch {
-    return false;
-  }
-};
 
 /**
  * Finishes the Google redirect before the app renders: exchanges ?code= for a session and removes
@@ -97,32 +93,65 @@ export async function signInWithGoogle(): Promise<void> {
   if (error) setCloud({ status: "error", message: `Couldn't open Google sign-in: ${error.message}` });
 }
 
-// ---------- outbox ----------
+// ---------- the queue ----------
 
 const toRow = (c: Change) => ({ kind: c.kind, record_id: c.record_id, data: c.data, deleted: c.deleted, changed_at: new Date(c.changedAt).toISOString() });
 
-function track(store: StoreName, key: string, value: unknown | null) {
-  const kind = KIND_OF[store];
-  if (!kind || (store === "kv" && key !== "settings")) return;
-  let change: Change;
-  if (value === null) {
-    if (kind === "settings") return;
-    change = { key: changeKey(kind, key), kind, record_id: key, data: null, deleted: true, changedAt: Date.now() };
-  } else {
-    const s = toSyncData(store, value);
-    if (!s) return;
-    change = { key: changeKey(s.kind, s.id), kind: s.kind, record_id: s.id, data: s.data, deleted: false, changedAt: Date.now() };
-  }
-  void db.put("outbox", change).then(refreshPending).then(() => scheduleSync(1500));
+async function refreshPending(): Promise<number> {
+  const outbox = await db.all<Change>("outbox");
+  setCloud({ pending: outbox.length, refused: outbox.filter((c) => c.refused).map(nameOf) });
+  return outbox.length;
 }
 
-async function refreshPending() {
-  setCloud({ pending: (await db.all<Change>("outbox")).length });
+/** What to call a queued record on screen. */
+function nameOf(c: Change): string {
+  const d = (c.data ?? {}) as Record<string, unknown>;
+  const name = [d.merchant, d.note, d.name, d.title, d.person, d.source].find((x) => typeof x === "string" && x.trim());
+  return (name as string | undefined) ?? (c.kind === "settings" ? "Settings" : c.kind.replace("_", " "));
+}
+
+/** An upload or download that didn't work, though the records themselves are fine. */
+class SyncFault extends Error {
+  constructor(readonly offline: boolean, message: string) { super(message); }
+}
+
+async function push(c: SupabaseClient) {
+  const queue = (await db.all<Change>("outbox")).filter((x) => !x.refused);
+  for (let i = 0; i < queue.length; i += 200) await send(c, queue.slice(i, i + 200));
+}
+
+/** Uploads a batch. If the server refuses something in it, splits it until that record is alone and sets it aside. */
+async function send(c: SupabaseClient, batch: Change[]): Promise<void> {
+  const { error, status } = await c.rpc("sync_push", { changes: batch.map(toRow) });
+  if (error && !isRefusal(error, status)) throw new SyncFault(status === 0, error.message);
+  if (error && batch.length > 1) {
+    const half = batch.length >> 1;
+    await send(c, batch.slice(0, half));
+    await send(c, batch.slice(half));
+    return;
+  }
+  for (const sent of batch) {
+    const current = await db.get<Change>("outbox", sent.key);
+    // Edited again while uploading: the newer edit stays queued.
+    if (!current || current.changedAt !== sent.changedAt) continue;
+    if (error) await db.put("outbox", { ...current, refused: error.message });
+    else await db.delete("outbox", sent.key);
+  }
 }
 
 // ---------- sync ----------
 
-interface SyncAccount { key: "syncAccount"; userId: string; cursor: string | null }
+/** Which account this browser's data belongs to. While it's there, every change is queued (see db.save). */
+interface SyncAccount {
+  key: "syncAccount";
+  userId: string;
+  cursor: string | null;
+  /** The first download and upload finished. Absent on rows from before this was recorded, which had. */
+  joined?: boolean;
+  /** This device has been compared with the whole account, to find what older versions never uploaded. */
+  compared?: boolean;
+}
+const myAccount = () => db.get<SyncAccount>("kv", "syncAccount");
 
 const PAGE = 1000;
 
@@ -133,8 +162,8 @@ async function pull(c: SupabaseClient, cursor: string | null): Promise<RemoteRow
     let q = c.from("sync_records").select("kind, record_id, data, deleted, changed_at, synced_at")
       .order("synced_at").order("kind").order("record_id").range(offset, offset + PAGE - 1);
     if (from) q = q.gt("synced_at", from);
-    const { data, error } = await q;
-    if (error) throw error;
+    const { data, error, status } = await q;
+    if (error) throw new SyncFault(status === 0, error.message);
     rows.push(...(data as RemoteRow[]));
     if (data.length < PAGE) return rows;
   }
@@ -156,120 +185,229 @@ async function apply(rows: RemoteRow[]): Promise<number> {
       await db.put(store, fromSyncData(r.kind, r.data, localSettings));
     }
   }
+  tellOtherTabs();
   await load();
   return todo.length;
 }
 
-async function push(c: SupabaseClient) {
-  const outbox = await db.all<Change>("outbox");
-  for (let i = 0; i < outbox.length; i += 200) {
-    const batch = outbox.slice(i, i + 200);
-    const { error } = await c.rpc("sync_push", { changes: batch.map(toRow) });
-    if (error) throw error;
-    // Clear what was sent, unless it was edited again while uploading.
-    for (const sent of batch) {
-      const current = await db.get<Change>("outbox", sent.key);
-      if (current && current.changedAt === sent.changedAt) await db.delete("outbox", sent.key);
-    }
+/** Queues what this device has and the account doesn't, and fills gaps here from the account. Returns how many it queued. */
+async function compare(c: SupabaseClient, cursor: string | null): Promise<number> {
+  const remote = await pull(c, null);
+  const local = (await Promise.all(Object.values(STORE_OF).map(async (store) => (await db.all<unknown>(store)).map((value) => ({ store, value }))))).flat();
+  const queued = new Set((await db.all<Change>("outbox")).map((x) => x.key));
+  const { uploads, bringBack } = missedChanges(local, remote, { cursor, queued, now: Date.now() });
+  await db.putMissing("outbox", uploads.map((value) => ({ key: value.key, value })));
+  for (const r of bringBack) {
+    const store = STORE_OF[r.kind];
+    if (store) await db.putMissing(store, [{ key: r.record_id, value: fromSyncData(r.kind, r.data) }]);
   }
+  if (bringBack.length) await load();
+  return uploads.length;
 }
 
-let running = false;
-let again = false;
+let current: Promise<boolean> | null = null;
+let next: Promise<boolean> | null = null;
+let failures = 0;
+let notBefore = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
+let runAt = Infinity;
+
+/**
+ * Syncs after `delay`, or when already planned if that's sooner: a change saved while a sync is
+ * finishing mustn't wait for the next routine one. Never sooner than the wait after a failure allows.
+ */
 function scheduleSync(delay = 0) {
   clearTimeout(timer);
-  timer = setTimeout(() => void syncNow(), delay);
+  runAt = Math.max(Math.min(runAt, Date.now() + delay), notBefore);
+  timer = setTimeout(() => {
+    runAt = Infinity;
+    if (document.visibilityState === "visible") void run();
+  }, runAt - Date.now());
 }
 
-/** Upload this device's changes, then download everyone else's. Safe to call any time. */
-export async function syncNow(): Promise<void> {
-  if (!cloud.user || !client) return;
-  if (running) { again = true; return; }
-  running = true;
+/** One sync at a time. Asking during one gets another straight after it, for changes it may have missed. */
+function run(): Promise<boolean> {
+  if (!current) return (current = sync().finally(() => { current = null; }));
+  return (next ??= current.then(() => { next = null; return run(); }));
+}
+
+/** Syncs now because the person asked: also tries again the records the server refused. */
+export async function syncNow(): Promise<boolean> {
+  if (!cloud.user) return false;
+  for (const c of await db.all<Change>("outbox")) {
+    if (c.refused) await db.put("outbox", { ...c, refused: undefined });
+  }
+  return run();
+}
+
+/** Uploads this device's changes, then downloads everyone else's. Returns whether it got to the end. */
+async function sync(): Promise<boolean> {
   setCloud({ status: "syncing", message: null });
   try {
-    const c = client;
-    let account = await db.get<SyncAccount>("kv", "syncAccount");
-    if (account?.userId !== cloud.user.id) {
+    const c = await getClient();
+    const { data } = await c.auth.getSession();
+    if (!data.session) {
+      // Signed out elsewhere, or the sign-in expired and can't be renewed without a connection.
+      if (!storedUser()) { signedOut(); return false; }
+      throw new SyncFault(true, "Can't renew the sign-in yet");
+    }
+    const userId = data.session.user.id;
+    let account = await myAccount();
+    if (account && account.userId !== userId) {
+      setCloud({ status: "error", otherAccount: true, message: "This browser's data belongs to another account, so it isn't syncing." });
+      return false;
+    }
+    let applied = 0;
+    if (!account || account.joined === false) {
       // First sync on this device for this account: the account's data comes first, then whatever
-      // only this device has is added to it.
+      // only this device has is added to it. From here on, edits made meanwhile are queued.
+      account = { key: "syncAccount", userId, cursor: null, joined: false };
+      await db.put("kv", account);
       const remote = await pull(c, null);
-      await apply(remote);
+      applied += await apply(remote);
       const plan = firstSignInPlan(allRecords(), remote);
       for (const id of plan.dropChipIds) await db.delete("chips", id);
       if (plan.dropChipIds.length) await load();
-      await db.putMany("outbox", plan.uploads);
-      account = { key: "syncAccount", userId: cloud.user.id, cursor: nextCursor(remote, null) };
+      await db.putMissing("outbox", plan.uploads.map((value) => ({ key: value.key, value })));
+      account = { ...account, cursor: nextCursor(remote, null), joined: true, compared: true };
       await db.put("kv", account);
+    }
+    if (!account.compared) {
+      // Before the download below, which would put the account's older copy over an edit that never uploaded.
+      await compare(c, account.cursor);
+      account = { ...account, compared: true };
     }
     await push(c);
     const rows = await pull(c, account.cursor);
-    await apply(rows);
-    await db.put("kv", { ...account, cursor: nextCursor(rows, account.cursor) });
-    setCloud({ status: "synced", lastSyncedAt: Date.now() });
+    applied += await apply(rows);
+    account = { ...account, cursor: nextCursor(rows, account.cursor) };
+    await db.put("kv", account);
+    failures = 0;
+    setCloud({ status: "synced", otherAccount: false, lastSyncedAt: Date.now() });
+    if (applied && startedUp) runDue();
+    return true;
   } catch (e) {
-    const offline = !navigator.onLine || e instanceof TypeError;
-    setCloud({ status: offline ? "offline" : "error", message: offline ? null : `Sync failed: ${(e as Error).message}` });
+    failures++;
+    const offline = !navigator.onLine || (e instanceof SyncFault && e.offline);
+    setCloud({ status: offline ? "offline" : "error", message: offline ? null : "Couldn't reach your account. Your changes are saved here, and Tally keeps trying." });
+    return false;
   } finally {
-    running = false;
-    await refreshPending();
-    if (again) { again = false; scheduleSync(0); }
+    notBefore = failures ? Date.now() + retryDelay(failures) : 0;
+    await refreshPending().catch(() => {});
+    if (cloud.user) scheduleSync(retryDelay(failures));
   }
 }
 
-let started = false;
+/** The signed-in person as the browser remembers them, so Tally knows who it is before it has a connection. */
+function storedUser(): CloudUser | null {
+  try {
+    const key = Object.keys(localStorage).find((k) => k.startsWith("sb-") && k.endsWith("-auth-token"));
+    if (!key) return null;
+    const { user } = JSON.parse(localStorage.getItem(key)!) as { user?: { id: string; email?: string; user_metadata?: Record<string, string | undefined> } };
+    if (!user?.id) return null;
+    const meta = user.user_metadata ?? {};
+    return { id: user.id, email: user.email ?? "", name: meta.full_name ?? meta.name ?? user.email ?? "", avatar: meta.avatar_url ?? meta.picture ?? null };
+  } catch {
+    return null;
+  }
+}
 
-/** Call once the app's data has loaded. Picks up an existing session and keeps devices in step. */
+/** The sign-in ended without the person asking. Their data stays, and changes keep queueing for when they're back. */
+function signedOut() {
+  if (!cloud.user) return;
+  clearTimeout(timer);
+  runAt = Infinity;
+  setCloud({
+    user: null, status: "signed-out", otherAccount: false,
+    message: "You were signed out. Everything is still on this device. Sign in again to keep syncing.",
+  });
+}
+
+let started = false;
+let startedUp = false;
+let leaving = false;
+
+/** Call once the app's data has loaded. Picks up an existing sign-in and keeps devices in step. Waits for the first sync, within reason. */
 export async function startCloud(): Promise<void> {
   if (!cloudAvailable || started) return;
-  if (!hasStoredSession() && !client) return;
-  started = true;
-  const c = await getClient();
-  const { data } = await c.auth.getSession();
-  c.auth.onAuthStateChange((event, session) => {
-    if (event === "SIGNED_OUT" || !session) {
-      if (cloud.user) setCloud({ user: null, status: "signed-out" });
-      onLocalChange(null);
-    }
-  });
-  const user = data.session?.user;
+  const user = storedUser();
   if (!user) return;
-  const meta = user.user_metadata as Record<string, string | undefined>;
-  setCloud({
-    user: { id: user.id, email: user.email ?? "", name: meta.full_name ?? meta.name ?? user.email ?? "", avatar: meta.avatar_url ?? meta.picture ?? null },
-    status: "syncing",
-  });
-  onLocalChange(track);
-  await syncNow();
-  // Keep in step: when the tab comes back, when the connection returns, and every minute while visible.
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") scheduleSync(0); });
-  window.addEventListener("online", () => scheduleSync(0));
-  setInterval(() => { if (document.visibilityState === "visible") scheduleSync(0); }, 60_000);
+  started = true;
+  setCloud({ user, status: "syncing" });
+  onLocalChange(() => { void refreshPending(); if (cloud.user) scheduleSync(1500); });
+  document.addEventListener("visibilitychange", () => { if (cloud.user && document.visibilityState === "visible") scheduleSync(0); });
+  window.addEventListener("online", () => { if (!cloud.user) return; failures = 0; notBefore = 0; scheduleSync(0); });
+  const first = getClient().then((c) => {
+    c.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT" && !leaving) signedOut(); });
+    return syncNow();
+  }).catch(() => { setCloud({ status: "offline" }); scheduleSync(retryDelay(1)); });
+  await Promise.race([first, new Promise((r) => setTimeout(r, 8000))]);
+  startedUp = true;
 }
 
 /** Removes Tally's data and the sign-in from this browser. The account (if any) is untouched. */
 async function clearDevice() {
-  onLocalChange(null);
+  leaving = true;
+  clearTimeout(timer);
+  runAt = Infinity;
   await client?.auth.signOut({ scope: "local" }).catch(() => {});
-  for (const s of STORES) await db.clear(s);
+  setCloud({ user: null, status: "signed-out", lastSyncedAt: null, pending: 0, refused: [], otherAccount: false, message: null });
+  await db.replaceAll([...STORES], {});
   try { localStorage.removeItem("tally:homeView"); } catch { /* nothing to remove */ }
-  setCloud({ user: null, status: "signed-out", lastSyncedAt: null, pending: 0, message: null });
+  forgetUnsaved();
+  tellOtherTabs();
   await load();
+  leaving = false;
 }
 
+export type SignOutResult = { ok: true } | { ok: false; pending: number };
+
 /**
- * Signs out and removes Tally's data from this browser (it stays in the account). Refuses when
- * changes couldn't be uploaded, unless `discardUnsynced` is set.
+ * Signs out and removes Tally's data from this browser, once everything here is known to be in the
+ * account. Refuses when it isn't or that can't be checked, unless `discardUnsynced` is set.
  */
-export async function signOut(discardUnsynced = false): Promise<{ ok: true } | { ok: false; pending: number }> {
-  if (!client) return { ok: true };
-  await syncNow();
-  const pending = (await db.all<Change>("outbox")).length;
-  if (pending > 0 && !discardUnsynced) return { ok: false, pending };
+export async function signOut(discardUnsynced = false): Promise<SignOutResult> {
+  if (!cloud.user) return { ok: true };
+  if (cloud.otherAccount) {
+    // The data here isn't this account's. Leave it for its owner and only end the sign-in.
+    leaving = true;
+    await client?.auth.signOut({ scope: "local" }).catch(() => {});
+    leaving = false;
+    setCloud({ user: null, status: "signed-out", otherAccount: false, message: null });
+    return { ok: true };
+  }
+  if (!discardUnsynced) {
+    const safe = (await syncNow()) && (await everythingUploaded());
+    // A change the browser refused to save isn't in the queue, or in the account.
+    const pending = (await refreshPending()) + getState().unsaved.length;
+    if (!safe || pending > 0) return { ok: false, pending };
+  }
   await clearDevice();
   return { ok: true };
+}
+
+/** Compares this device with the whole account, and uploads anything missing there. */
+async function everythingUploaded(): Promise<boolean> {
+  try {
+    const c = await getClient();
+    if (await compare(c, (await myAccount())?.cursor ?? null)) await push(c);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Data from another account is in this browser: add it to this account, or remove it. */
+export async function resolveOtherAccount(choice: "add" | "remove"): Promise<void> {
+  if (!cloud.otherAccount) return;
+  if (choice === "remove") await db.replaceAll([...STORES], {});
+  else await db.replaceAll(["outbox"], {}).then(() => db.delete("kv", "syncAccount"));
+  forgetUnsaved();
+  tellOtherTabs();
+  await load();
+  setCloud({ otherAccount: false });
+  await syncNow();
 }
 
 /**
