@@ -2,13 +2,13 @@
 
 Written on 14 December 2026 from the [codebase audit](CODEBASE_AUDIT.md), [feature inventory](FEATURE_INVENTORY.md) and [usability audit](USABILITY_AUDIT.md).
 
-**Phases 0 and 1 are complete on this computer. Nothing has been committed or released yet.** Phase 2 needs the owner's approval.
+**Phases 1 and 2 are released.** Phase 3 needs the owner's approval.
 
 | Phase | Purpose | Status |
 |---|---|---|
 | 0 | Audit | Done |
-| [1](#phase-1-correct-and-safe) | Correct and safe | Done, not released |
-| [2](#phase-2-clear-and-accessible) | Clear and accessible | Not started |
+| [1](#phase-1-correct-and-safe) | Correct and safe | Released |
+| [2](#phase-2-clear-and-accessible) | Clear and accessible | Released |
 | [3](#phase-3-daily-work) | Daily work | Not started |
 | [4](#phase-4-insight-and-planning) | Insight and planning | Not started |
 | [5](#phase-5-ready-for-growth) | Ready for growth | Not started |
@@ -163,6 +163,31 @@ Covers TALLY-006, 007, 008, 009, 014 and 015. Needs Phase 1, step 6.
 **Main files:** `ui/components.tsx`, `styles.css`, `tokens.css`, `screens/Dashboard.tsx`, `screens/Welcome.tsx`, `index.html`.
 **Main risk:** changing pixel sizes to relative ones touches every screen. Compare screenshots at all eight widths.
 
+**Result, 14 December 2026.** All six items are done. 418 unit tests and 67 browser tests pass.
+
+| Check | Before | After |
+|---|---|---|
+| Accessibility rules broken (axe-core, WCAG 2.2 AA, light and dark) | 9 | 0, with the demo and terms pages included |
+| Text with the browser's text size doubled | Stays the same | Doubles, and fits at 390 px |
+| Movement while the landing page loads, at worst | 0.09 | 0 |
+| Sideways scrolling at the eight widths | None | None |
+
+What changed from the plan:
+
+- **Sizes:** changing to relative sizes alone left 75 of 80 screenshots identical. The other five differed only as much as two runs of the same build do.
+- **Setup** doesn't ask for a financial goal, because the answer wouldn't change anything in Tally yet. Phase 4 can add it with goals.
+- **Inline styles:** gone from Home and the new screens. About 300 remain in screens this phase barely touched.
+- **Also fixed:** signed-in people were told their data lives only in this browser. A payment link opened as the app when offline. The installed app was locked to portrait.
+- **One more development package:** `axe-core`, for the accessibility tests. It doesn't reach users.
+
+Still open:
+
+- Save buttons in most forms are greyed out without saying what's missing. Phase 3 rebuilds those forms.
+- At 320 px with doubled text, Accounts, People and Quick add scroll sideways a little.
+- Older versions of Tally forget the order of Home's cards when they save settings, until they update.
+
+**Undo:** revert. The only new stored setting is `homeCards`, which older versions ignore.
+
 ## Phase 3: Daily work
 
 Covers TALLY-010, 011, 012, 013, 021 and 022.
@@ -211,7 +236,8 @@ The six [future ideas](FEATURE_INVENTORY.md#future-ideas-tally-027) are assessed
 
 - Look at the new Hindi, Telugu and Tamil text. It hasn't been read by a native speaker.
 - Old crash reports in the live database may still hold error messages. Decide whether to delete them.
-
+- Read the [terms](../terms.html). They describe how Tally works in plain words, but no lawyer has checked them.
+- Share the website's link in WhatsApp after the release, to see the picture.
 - Try sign-in, offline use and Shortcuts on a real iPhone and Android phone.
 - Use Tally with VoiceOver and TalkBack.
 - Check the allowed sign-in addresses in Supabase.

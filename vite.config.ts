@@ -10,7 +10,7 @@ const productionHeaders: Record<string, string> = Object.fromEntries(
   vercel.headers.find((h: { source: string }) => h.source === "/(.*)").headers.map((h: { key: string; value: string }) => [h.key, h.value]),
 );
 
-const PAGES: Record<string, string> = { "/": "index.html", "/app": "app.html", "/privacy": "privacy.html", "/pay": "pay.html" };
+const PAGES: Record<string, string> = { "/": "index.html", "/app": "app.html", "/privacy": "privacy.html", "/pay": "pay.html", "/terms": "terms.html", "/demo": "demo.html" };
 const STATIC = ["manifest.webmanifest", "forward.js", "icons/icon-192.png", "icons/icon-512.png"];
 
 /**
@@ -92,7 +92,7 @@ export default defineConfig({
     sourcemap: false,
     // The CSP allows fonts from this site only (font-src 'self'), so small fonts must stay files, not data: URLs.
     assetsInlineLimit: (file: string) => (file.endsWith(".woff2") ? false : undefined),
-    rollupOptions: { input: { landing: "index.html", app: "app.html", privacy: "privacy.html", pay: "pay.html", notFound: "404.html" } },
+    rollupOptions: { input: { landing: "index.html", app: "app.html", privacy: "privacy.html", pay: "pay.html", terms: "terms.html", demo: "demo.html", notFound: "404.html" } },
   },
   preview: { headers: productionHeaders },
   test: {

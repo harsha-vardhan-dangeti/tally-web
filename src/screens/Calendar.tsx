@@ -251,7 +251,7 @@ export function IncomeEditor({ value, onClose }: { value: { income: Income | nul
     <Sheet open={value !== null} onClose={onClose} title={existing ? "Edit income" : "Add income"}>
       <Field label={`Amount (${currencySymbol()})`}>
         <input type="text" inputMode="decimal" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="50000"
-          className="display" style={{ fontSize: 24, minHeight: 56 }} />
+          className="display" style={{ fontSize: "1.5rem", minHeight: 56 }} />
       </Field>
       <div className="col gap8">
         <span className="small t-strong">From</span>

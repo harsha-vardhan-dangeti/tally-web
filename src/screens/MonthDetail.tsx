@@ -188,7 +188,7 @@ export function MonthDetail() {
 
           <ChartCard title="Top places" subtitle={`Where most of ${monthName}'s money went`}
             table={<DataTable head={["Place", "Times", "Spent"]} rows={a.merchants.map((x) => [x.name, x.count, formatMoney(x.total)])} />}>
-            {a.merchants.length === 0 ? <Empty title="No places yet" body="Add a merchant when you log, or use Smart add: “lunch 350 at Chutneys”." /> : (
+            {a.merchants.length === 0 ? <Empty title="No places yet" body="Add a merchant when you log, or type a sentence: “lunch 350 at Chutneys”." /> : (
               <BarList rows={a.merchants.map((x) => ({
                 key: x.name, lead: <CategoryIcon category={x.category} size={32} />, label: x.name, value: x.total,
                 detail: <>{x.count} time{x.count === 1 ? "" : "s"} · {formatMoney(Math.round(x.total / x.count))} each on average</>,

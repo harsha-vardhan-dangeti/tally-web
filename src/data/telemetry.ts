@@ -4,8 +4,10 @@
  * Usage events say only that something happened ("expense_added", source "smart"): never amounts,
  * names, notes or merchants. Crash reports say the kind of error and where in the code. The device ID is a random value made in this browser and isn't tied
  * to the Google account. People can turn usage and crash reports off in Settings; browsers that
- * send Global Privacy Control start with them off. Feedback is sent only when someone writes it.
+ * send Global Privacy Control start with them off. The demo sends no usage events. Feedback is sent only when someone writes it.
  */
+
+import { DEMO } from "./demo";
 
 declare const __RELEASE__: string;
 const RELEASE = typeof __RELEASE__ === "string" ? __RELEASE__ : "dev";
@@ -72,7 +74,7 @@ function flush(beacon = false) {
 }
 
 export function track(event: EventName, props: Props = {}) {
-  if (!enabled() || !usageAllowed()) return;
+  if (DEMO || !enabled() || !usageAllowed()) return;
   queue.push({ event, props, at: Date.now() });
   if (queue.length >= 20) flush();
   else if (!timer) timer = setTimeout(() => flush(), 15_000);
@@ -121,7 +123,7 @@ export function startTelemetry() {
   window.addEventListener("unhandledrejection", (e) => reportError(e.reason));
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(true); });
   const today = new Date().toISOString().slice(0, 10);
-  if (storage.get(DAY_KEY) !== today) {
+  if (!DEMO && storage.get(DAY_KEY) !== today) {
     storage.set(DAY_KEY, today);
     const standalone = matchMedia?.("(display-mode: standalone)").matches ?? false;
     track("app_open", { installed: standalone, width: Math.round(innerWidth / 100) * 100 });

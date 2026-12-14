@@ -94,7 +94,7 @@ export function Plan() {
               <button key={b.id} className="list-row" style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setBill(b)}>
                 <span className="col" style={{ width: 46, height: 44, borderRadius: 10, alignItems: "center", justifyContent: "center",
                   background: soon ? "var(--warn-soft)" : "var(--fill)", color: soon ? "var(--warn)" : undefined, flexShrink: 0 }}>
-                  <strong style={{ fontSize: 15 }}>{due.getDate()}</strong>
+                  <strong style={{ fontSize: "0.9375rem" }}>{due.getDate()}</strong>
                   <span className="tiny">{due.toLocaleDateString([], { month: "short" })}</span>
                 </span>
                 <span className="grow col">
@@ -165,7 +165,7 @@ export function Plan() {
                     <span className="tiny t-muted">{t("a month")}</span>
                   </span>
                 </span>
-                <Progress value={st.repaid} tone="good" />
+                <Progress label={t("{name}: paid off", { name: l.name })} value={st.repaid} tone="good" />
                 <span className="row between tiny t-muted num">
                   <span>{t("{amount} left", { amount: formatMoney(st.outstanding) })}</span>
                   <span>{t("ends {date}", { date: st.endsOn.toLocaleDateString(dateLocale(), { month: "short", year: "numeric" }) })}</span>
@@ -236,7 +236,7 @@ export function Plan() {
                   <span className="t-strong">{g.name}</span>
                   <span className="t-muted num">{formatMoney(g.saved)} / {formatMoney(g.target)}</span>
                 </div>
-                <Progress value={g.target ? g.saved / g.target : 0} tone="good" />
+                <Progress label={t("{name}: saved", { name: g.name })} value={g.target ? g.saved / g.target : 0} tone="good" />
                 {monthsLeft && g.saved < g.target && (
                   <span className="tiny t-muted">Save {formatMoney(Math.ceil((g.target - g.saved) / monthsLeft))}/month to reach it by {new Date(g.deadline!).toLocaleDateString([], { month: "short", year: "numeric" })}</span>
                 )}
@@ -311,7 +311,7 @@ function BudgetLine({ label, spent, limit }: { label: string; spent: number; lim
           {formatMoney(spent)} / {formatMoney(limit)}{f > 1 ? " · over" : ""}
         </span>
       </div>
-      <Progress value={f} tone={f > 1 ? "over" : f > 0.8 ? "warn" : "ok"} />
+      <Progress label={label} value={f} tone={f > 1 ? "over" : f > 0.8 ? "warn" : "ok"} />
     </div>
   );
 }

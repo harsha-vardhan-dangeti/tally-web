@@ -4,6 +4,20 @@ import { Icon } from "./icons";
 import { dismissToast, useToast } from "../data/store";
 import { applyUpdate, useUpdateReady } from "../data/updates";
 
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+/** Tab goes round the sheet instead of on to the page behind it. */
+function keepTabInside(e: KeyboardEvent, panel: HTMLElement) {
+  const stops = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.tabIndex >= 0 && x.getClientRects().length > 0);
+  if (!stops.length) { e.preventDefault(); panel.focus(); return; }
+  const at = document.activeElement, first = stops[0], last = stops[stops.length - 1];
+  const outside = !panel.contains(at);
+  if (e.shiftKey ? outside || at === first || at === panel : outside || at === last) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  }
+}
+
 /**
  * Bottom sheet on phones, centred dialog on desktop. Drag the handle down (or press Esc) to close.
  * Rendered into <body>, so it covers the whole window wherever in the page it's used.
@@ -22,10 +36,12 @@ export function Sheet({ open, onClose, title, children, actions }: {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // With sheets stacked (a day's list, then an expense on top), Escape closes only the top one.
+      if (e.key !== "Escape" && e.key !== "Tab") return;
+      // With sheets stacked (a day's list, then an expense on top), only the top one answers.
       const sheets = document.querySelectorAll(".sheet");
-      if (sheets[sheets.length - 1] === panel.current) onCloseRef.current();
+      if (!panel.current || sheets[sheets.length - 1] !== panel.current) return;
+      if (e.key === "Escape") onCloseRef.current();
+      else keepTabInside(e, panel.current);
     };
     window.addEventListener("keydown", onKey);
     const prev = document.activeElement as HTMLElement | null;
@@ -121,14 +137,17 @@ export function SwipeRow({ children, onOpen, left, right, onFullLeft }: {
       </div>}
       <div className="swipe-front" style={{ transform: `translateX(${dx}px)`, transition: s.current ? "none" : undefined }}
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { s.current = null; setDx(settled); }}
-        role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") onOpen(); if (e.key === "Delete" || e.key === "Backspace") onFullLeft?.(); }}>
+        role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } if (e.key === "Delete" || e.key === "Backspace") onFullLeft?.(); }}>
         {children}
       </div>
     </div>
   );
 }
 
-/** Long press (450 ms) → onLong; normal tap → onTap. Works with touch and mouse. */
+/**
+ * Long press (450 ms) → onLong; normal tap → onTap. The tap is the button's own click, so Enter, Space
+ * and screen readers work too. They have no long press: offer what it does somewhere else as well.
+ */
 export function useLongPress(onTap: () => void, onLong: () => void) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const fired = useRef(false);
@@ -142,7 +161,10 @@ export function useLongPress(onTap: () => void, onLong: () => void) {
     onPointerMove: (e: RPointerEvent) => {
       if (Math.abs(e.clientX - startPos.current.x) > 10 || Math.abs(e.clientY - startPos.current.y) > 10) clearTimeout(timer.current);
     },
-    onPointerUp: () => { clearTimeout(timer.current); if (!fired.current) onTap(); },
+    onPointerUp: () => clearTimeout(timer.current),
+    onPointerCancel: () => clearTimeout(timer.current),
+    onKeyDown: () => { fired.current = false; },
+    onClick: () => { if (!fired.current) onTap(); fired.current = false; },
     onPointerLeave: () => clearTimeout(timer.current),
     onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); clearTimeout(timer.current); fired.current = true; onLong(); },
   };
@@ -161,11 +183,13 @@ export function Toggle({ checked, onChange, label, hint }: { checked: boolean; o
   );
 }
 
-export function Progress({ value, tone }: { value: number; tone?: "ok" | "warn" | "over" | "good" }) {
+/** `label`: what it measures, for screen readers. */
+export function Progress({ label, value, tone }: { label: string; value: number; tone?: "ok" | "warn" | "over" | "good" }) {
   const v = Math.max(0, Math.min(value, 1));
   const color = tone === "over" ? "var(--danger)" : tone === "warn" ? "var(--warn)" : tone === "good" ? "var(--good)" : "var(--ink-2)";
   return (
-    <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v * 100)}>
+    <div className="progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v * 100)}
+      aria-valuetext={`${Math.round(Math.max(0, value) * 100)}%`}>
       <div style={{ width: `${v * 100}%`, background: color }} />
     </div>
   );

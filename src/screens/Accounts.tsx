@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { t } from "../i18n";
 import {
   ACCOUNT_KIND_LABEL, accountsNow, addTransfer, cardLimitUsage, cardStatus, deleteAccount, deleteLedgerEntry, deleteScheduledTransfer, deleteTransfer, homeBalance,
   investmentReturn, investmentsSummary, liveBalance, moneyIn, netInvested, runDueTransfers, saveAccount, saveLedgerEntry, saveScheduledTransfer, setSettings, showToast,
@@ -134,8 +135,8 @@ export function Accounts({ onOpen }: { onOpen?: (e: Expense) => void } = {}) {
                     </button>
                     {acct.kind === "card" && liveBalance(acct, s) > 0 && (
                       <div className="row-actions">
-                        <button className="btn small-btn" onClick={() => setPaying(acct.id)} aria-label={`Pay ${acct.name}`}>
-                          <Icon name="transfer" size={14} />{cardStatus(acct, s)?.due || cardStatus(acct, s)?.overdue ? "Pay bill" : "Pay early"}
+                        <button className="btn small-btn" onClick={() => setPaying(acct.id)}>
+                          <Icon name="transfer" size={14} />{cardStatus(acct, s)?.due || cardStatus(acct, s)?.overdue ? "Pay bill" : "Pay early"}<span className="visually-hidden">, {acct.name}</span>
                         </button>
                       </div>
                     )}
@@ -253,8 +254,8 @@ function AccountBalance({ acct }: { acct: Account }) {
   const value = acct.kind === "card" ? -live : live;
   const foreign = acct.currency && acct.currency !== s.settings.currency;
   return (
-    <span className="col" style={{ alignItems: "flex-end" }}>
-      <span className="t-strong num" style={{ color: value < 0 ? "var(--warn)" : undefined }}>{formatMoney(value, foreign ? { currency: acct.currency } : {})}</span>
+    <span className="col figure-end">
+      <span className={`t-strong num${value < 0 ? " t-warn" : ""}`}>{formatMoney(value, foreign ? { currency: acct.currency } : {})}</span>
       {foreign && <span className="tiny t-muted num">{s.settings.fxRates[acct.currency!] ? `≈ ${formatMoney(acct.kind === "card" ? -homeBalance(acct, s) : homeBalance(acct, s))}` : "no rate set"}</span>}
     </span>
   );
@@ -305,7 +306,7 @@ function CardLine({ acct }: { acct: Account }) {
     <>
       {usage && (
         <span className="card-usage">
-          <Progress value={usage.share} tone={usage.tone === "over" ? "over" : usage.tone === "near" ? "warn" : "ok"} />
+          <Progress label={t("{name}: limit used", { name: acct.name })} value={usage.share} tone={usage.tone === "over" ? "over" : usage.tone === "near" ? "warn" : "ok"} />
           <span className="tiny" style={{ color: usage.tone === "over" ? "var(--danger)" : usage.tone === "near" ? "var(--warn)" : "var(--muted)" }}>
             {usage.available >= 0 ? `${formatMoney(usage.available)} available` : `${formatMoney(-usage.available)} over the limit`}
             {` · ${Math.round(usage.share * 100)}% of ${formatMoney(usage.limit)} used`}

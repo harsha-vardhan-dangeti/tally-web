@@ -2,7 +2,7 @@
 
 Log a spend in 3 seconds and always know **what's safe to spend today**. Tally is a mobile-first web app, so you can add it to your phone's Home Screen, and it works on a computer too.
 
-**Live:** <https://tally-web-kappa.vercel.app>
+**Live:** <https://tally-web-kappa.vercel.app> · **Demo:** <https://tally-web-kappa.vercel.app/demo>
 
 ## What it does
 

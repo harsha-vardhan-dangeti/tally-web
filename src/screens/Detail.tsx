@@ -54,10 +54,10 @@ export function Detail({ id, onClose }: { id: string | null; onClose: () => void
           onChange={(ev) => set({ merchant: ev.target.value })}
           style={{ textAlign: "center", fontWeight: 600, background: "transparent", border: 0 }} />
         <div className="row" style={{ justifyContent: "center", gap: 2 }}>
-          <span className="display" style={{ fontSize: 40, color: "var(--muted)" }}>{currencySymbol()}</span>
+          <span className="display" style={{ fontSize: "2.5rem", color: "var(--muted)" }}>{currencySymbol()}</span>
           <input type="text" inputMode="decimal" aria-label="Amount in rupees" value={amount} onChange={(ev) => setAmount(ev.target.value)}
             onBlur={commitAmount} className="display num"
-            style={{ fontSize: 40, fontWeight: 700, background: "transparent", border: 0, width: `${Math.max(amount.length, 1) + 1}ch`, padding: 0 }} />
+            style={{ fontSize: "2.5rem", fontWeight: 700, background: "transparent", border: 0, width: `${Math.max(amount.length, 1) + 1}ch`, padding: 0 }} />
         </div>
         <span className="t-muted small">{new Date(e.occurredAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · {SOURCE_LABEL[e.source]}</span>
         {!fxOpen && (
@@ -342,7 +342,7 @@ function EmiSheet({ e, onClose }: { e: Expense | null; onClose: () => void }) {
       <Field label="First EMI on"><input type="date" value={first} onChange={(ev) => setFirst(ev.target.value)} /></Field>
       {ready && (
         <div className="card col gap4" style={{ background: "var(--surface-2)" }} aria-live="polite">
-          <span className="display num" style={{ fontSize: 24 }}>{months} × {formatMoney(emi)}</span>
+          <span className="display num" style={{ fontSize: "1.5rem" }}>{months} × {formatMoney(emi)}</span>
           <span className="tiny t-muted">
             {ratePct ? `Interest ${formatMoney(interest)} in total` : "No-cost: you pay back just the price"}
             {feeP ? ` · ${formatMoney(feeP)} fee charged now` : ""}

@@ -7,6 +7,9 @@
     <meta name="description" content="How Tally handles your data: in your browser without an account, or synced to your account when you sign in with Google. No ads or third-party trackers." />
     <meta name="theme-color" content="#F3F4F6" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0B0D12" media="(prefers-color-scheme: dark)" />
+    <link rel="canonical" href="https://tally-web-kappa.vercel.app/privacy" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   </head>
@@ -31,6 +34,9 @@
         <li>Clearing this site's data in your browser deletes it, so back up from Settings now and then.</li>
       </ul>
 
+      <h2>The demo</h2>
+      <p>The <a href="/demo">demo</a> runs on made-up records kept in their own database in your browser, apart from yours. It's never added to an account, and Tally doesn't count how you use it.</p>
+
       <h2>Signed in with Google</h2>
       <ul>
         <li><b>What's stored:</b> the same records as above, plus your name, email address and Google profile photo, which Google shares when you sign in. Tally doesn't ask Google for anything else.</li>
@@ -41,7 +47,7 @@
 
       <h2>Anonymous usage counts and crash reports</h2>
       <ul>
-        <li>To learn which features people use and what breaks, Tally sends short notes like "an expense was added (from Smart add)" or "a loan was added", and when something crashes, the kind of error and where in Tally's code it happened.</li>
+        <li>To learn which features people use and what breaks, Tally sends short notes like "an expense was typed or scanned" or "a loan was added", and when something crashes, the kind of error and where in Tally's code it happened.</li>
         <li>They never include amounts, names, notes, merchants, people you split with, or anything else you log. An error's own message can quote what you typed, so Tally never sends it. They're tied to a random ID made in your browser, not to your Google account, and include the app version, your language and, for crashes, your browser type.</li>
         <li>They're stored in Tally's database (Supabase) and deleted after a year.</li>
         <li>Turn them off any time in <b>Settings → Share anonymous usage and crash reports</b>. If your browser sends Global Privacy Control, they start off.</li>
@@ -76,13 +82,13 @@
       <h2>App lock</h2>
       <p>The Face ID / Touch ID lock uses your device's passkey sign-in to hide the app until you unlock it. It's a privacy screen: it doesn't encrypt the data stored in your browser.</p>
 
-      <h2>Backups and imports</h2>
-      <p>Backups are JSON files saved to your device; anyone with the file can read it. Bank statements you import (PDF, Excel or CSV) are read in your browser and never uploaded; a statement's password is used only to open it and isn't stored. Only the transactions you choose to add are saved.</p>
+      <h2>Bank statements</h2>
+      <p>Bank statements you import (PDF, Excel or CSV) are read in your browser and never uploaded. A statement's password is used only to open it and isn't stored. Only the transactions you choose to add are saved.</p>
     </main>
 
     <footer class="site-foot wrap-x">
       <span>Tally · made for rupee budgets</span>
-      <nav aria-label="Footer"><a href="/">Home</a><a href="/app">Open Tally</a></nav>
+      <nav aria-label="Footer"><a href="/">Home</a><a href="/demo">Demo</a><a href="/terms">Terms</a><a href="/app?feedback">Help and feedback</a></nav>
     </footer>
     <script type="module" src="/src/landing/page.ts"></script>
   </body>

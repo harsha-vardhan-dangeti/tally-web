@@ -48,13 +48,33 @@ The cost is that calculations run in the browser, and a person who isn't signed 
 
 | Address | Files | What it is |
 |---|---|---|
-| `/` | `index.html`, `src/landing/` | Public page with a live Smart add demo |
+| `/` | `index.html`, `src/landing/` | Public page. Its demo runs the app's own parser and budget sums on a sample month |
 | `/app` | `app.html`, `src/main.tsx` | The app |
-| `/privacy` | `privacy.html` | Privacy page |
+| `/demo` | `demo.html`, `src/data/demo.ts` | The same app on [sample data](#the-demo) |
+| `/privacy`, `/terms` | `privacy.html`, `terms.html` | Privacy and terms |
 | `/pay#…` | `pay.html`, `src/pay/` | A payment request opened from a shared link. The details are after the `#`, so they never reach a server |
 | Not found | `404.html` | |
 
 `public/forward.js` sends old app links that point at `/` on to `/app`.
+
+Search engines may list `/`, `/privacy` and `/terms`, which `public/sitemap.xml` names. The others carry a `noindex` tag. `robots.txt` doesn't block them, because a crawler has to open a page to see the tag.
+
+A new page goes in three places: `PAGES` and `rollupOptions.input` in `vite.config.ts`, and `PAGES` in `sw/service-worker.js`. Without the last one, it opens as the app when there's no connection.
+
+### The demo
+
+`DEMO` is true when the address is `/demo`. Then:
+
+- `db.ts` opens the database `tally-demo` instead of `tally`, so nothing can reach a person's own records.
+- `cloud.ts` turns sign-in and sync off, even for someone signed in.
+- Other tabs are told on a separate channel, usage isn't counted, and links such as `?log=` are ignored.
+- `openDemo` restores `sampleData(now)` the first time, through the same checks as a backup. The dates follow today, so the month always looks lived in.
+
+### Text and layout sizes
+
+Text sizes are in `rem`, so they follow the browser's text size setting. Keep new ones that way. Chart labels and the dense calendar stay between 11 and 14 px, because they can't grow without overlapping. Prefer grids that fit as many columns as there's room for over fixed counts.
+
+`tokens.css` defines stand-in typefaces, matched in size to the real ones, so the page doesn't move when those load.
 
 ## Code layout
 
@@ -256,8 +276,11 @@ Home reminds people to back up when they have 20 or more expenses and no backup 
 
 | Feature | Screen | Logic |
 |---|---|---|
-| Quick add, Smart add, receipts | `screens/AddSheets.tsx` | `core/smartParser.ts`, `data/smartAdd.ts`, `core/receiptParser.ts` |
+| Quick add, Type or scan, receipts | `screens/AddSheets.tsx` | `core/smartParser.ts`, `data/smartAdd.ts`, `core/receiptParser.ts` |
 | Expense details | `screens/Detail.tsx` | `updateExpense`, `keepShares`, `convertToEmi` |
+| Setup | `screens/Welcome.tsx` | Progress is in `localStorage` under `tally:setup` until it's finished |
+| Demo | `ui/DemoBar.tsx` | `data/demo.ts`, `data/demoStore.ts`, `data/sample.ts` |
+| Cards on Home | `ui/HomeCardsSheet.tsx` | `core/homeCards.ts`, `settings.homeCards` |
 | Home | `screens/Dashboard.tsx`, `ui/SafeToSpendSheet.tsx` | `core/safeToSpend.ts`, `core/budget.ts`, `commitments`, `freeMoney` |
 | Payments missed while closed | `ui/MissedSheet.tsx` | `core/schedule.ts`, `missedDues`, `addMissed` |
 | Failed saves and blocked storage | `ui/Storage.tsx` | `write`, `retryUnsaved`, `load` |

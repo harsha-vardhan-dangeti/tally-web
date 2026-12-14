@@ -76,7 +76,7 @@ export function People() {
       {list.length === 0 ? (
         <div className="card">
           <Empty title={t("No one here yet")}
-            body={t("Open an expense and turn on Split, or type “dinner 1800 split with ravi, priya” in Smart add. Money you lend or borrow shows here too.")} />
+            body={t("Open an expense and turn on Split, or type “dinner 1800 split with ravi, priya” in Type or scan. Money you lend or borrow shows here too.")} />
         </div>
       ) : (
         <section className="col gap8">

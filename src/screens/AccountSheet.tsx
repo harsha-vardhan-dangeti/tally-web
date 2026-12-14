@@ -54,7 +54,7 @@ export function AccountSheet({ accountId, onClose, onEdit, onOpenExpense }: {
         <div className="card col gap12" style={{ background: "var(--surface-2)" }}>
           <div className="col gap4">
             <span className="eyebrow">{a.kind === "investment" ? "Value" : "Balance"}</span>
-            <span className="display num" style={{ fontSize: 32, color: balance < 0 ? "var(--warn)" : undefined }}>{balance < 0 ? "−" : ""}{money(Math.abs(balance))}</span>
+            <span className="display num" style={{ fontSize: "2rem", color: balance < 0 ? "var(--warn)" : undefined }}>{balance < 0 ? "−" : ""}{money(Math.abs(balance))}</span>
             <span className="tiny t-muted">
               {follows ? `Follows your income and expenses since you set it on ${short(a.updatedAt)}`
                 : foreign ? `In ${a.currency}: you update this balance yourself`
@@ -129,7 +129,7 @@ export function AccountSheet({ accountId, onClose, onEdit, onOpenExpense }: {
         {picked && (
           <>
             <div className="card col gap4" style={{ background: "var(--surface-2)" }}>
-              <span className={`display num${picked.amount > 0 ? " in" : ""}`} style={{ fontSize: 28 }}>{picked.amount > 0 ? "+" : "−"}{formatMoney(Math.abs(picked.amount))}</span>
+              <span className={`display num${picked.amount > 0 ? " in" : ""}`} style={{ fontSize: "1.75rem" }}>{picked.amount > 0 ? "+" : "−"}{formatMoney(Math.abs(picked.amount))}</span>
               <span className="tiny t-muted">{day(picked.at)}{picked.detail ? ` · ${picked.detail}` : ""}</span>
               <span className="tiny t-muted">{picked.counted ? `${picked.amount > 0 ? "Added to" : "Taken out of"} ${a.name}'s balance.` : `Already in the balance you entered, so it didn't change ${a.name}'s balance.`}</span>
             </div>

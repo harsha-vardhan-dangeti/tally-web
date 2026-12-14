@@ -113,7 +113,7 @@ function GroupSheet({ group, onClose, onEdit, onOpenExpense }: {
         <div className="card col gap12" style={{ background: "var(--surface-2)" }}>
           <div className="col gap4">
             <span className="eyebrow">In this group</span>
-            <span className={`display num ${st.net > 0 ? "in" : st.net < 0 ? "owe" : ""}`} style={{ fontSize: 30 }}>
+            <span className={`display num ${st.net > 0 ? "in" : st.net < 0 ? "owe" : ""}`} style={{ fontSize: "1.875rem" }}>
               {st.net ? formatMoney(Math.abs(st.net)) : "Settled up"}
             </span>
             {st.net !== 0 && <span className="tiny t-muted">{st.net > 0 ? "is owed to you" : "is what you owe"}</span>}

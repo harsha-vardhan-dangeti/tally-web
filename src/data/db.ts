@@ -1,6 +1,9 @@
 /** Tiny IndexedDB wrapper: this device's working copy. When signed in, cloud.ts also syncs it to Supabase. */
 
-const DB_NAME = "tally";
+import { DEMO } from "./demo";
+
+// The demo has a database of its own, so it can't reach anyone's records.
+const DB_NAME = DEMO ? "tally-demo" : "tally";
 // 2: adds "incomes". 3: adds "outbox" (changes waiting to sync). 4: adds "recurringIncomes". 5: adds "transfers". 6: adds "ledger" and "loans".
 // New stores are created on upgrade; existing data is untouched.
 const DB_VERSION = 6;

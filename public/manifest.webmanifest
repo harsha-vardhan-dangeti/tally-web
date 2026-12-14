@@ -5,9 +5,8 @@
   "start_url": "/app",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
   "background_color": "#F3F4F6",
-  "theme_color": "#3446D6",
+  "theme_color": "#F3F4F6",
   "categories": [
     "finance",
     "productivity"
@@ -42,7 +41,7 @@
       ]
     },
     {
-      "name": "Smart add",
+      "name": "Type or scan",
       "url": "/app?smart",
       "icons": [
         {

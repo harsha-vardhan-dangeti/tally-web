@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { db, STORES } from "./db";
+import { DEMO } from "./demo";
 import { allRecords, forgetUnsaved, getState, load, onLocalChange, runDue, tellOtherTabs } from "./store";
 import {
   firstSignInPlan, fromSyncData, isRefusal, missedChanges, nextCursor, pullFrom, retryDelay, rowsToApply, STORE_OF,
@@ -20,8 +21,8 @@ const SUPABASE_URL: string | undefined = import.meta.env.NEXT_PUBLIC_SUPABASE_UR
 const SUPABASE_KEY: string | undefined =
   import.meta.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-/** False when the build has no Supabase settings; sign-in is hidden and Tally stays local-only. */
-export const cloudAvailable = Boolean(SUPABASE_URL && SUPABASE_KEY);
+/** False in the demo, and when the build has no Supabase settings; sign-in is hidden and Tally stays local-only. */
+export const cloudAvailable = !DEMO && Boolean(SUPABASE_URL && SUPABASE_KEY);
 
 export interface CloudUser { id: string; email: string; name: string; avatar: string | null }
 export interface CloudState {

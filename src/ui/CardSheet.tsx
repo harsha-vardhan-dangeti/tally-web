@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t } from "../i18n";
 import {
   cardActivity, cardLimitUsage, cardStatus, deleteTransfer, earlierThanBalance, expenseApplies, expenseTitle, linkToCard, saveAccount, showToast, unlinkedCardExpenses, useTally,
   type Account, type Expense,
@@ -66,7 +67,7 @@ export function CardSheet({ cardId, onClose, onEdit, onOpenExpense }: {
       <div className="card col gap12" style={{ background: "var(--surface-2)" }}>
         <div className="col gap4">
           <span className="eyebrow">{act.owed >= 0 ? "You owe" : "In your favour"}</span>
-          <span className="display num" style={{ fontSize: 32 }}>{money(Math.abs(act.owed))}</span>
+          <span className="display num" style={{ fontSize: "2rem" }}>{money(Math.abs(act.owed))}</span>
           <span className="tiny t-muted">
             {a.tracked ? "Goes up with each expense on this card, down with each payment" : `The balance you entered on ${shortYear(a.updatedAt)}`}
           </span>
@@ -88,7 +89,7 @@ export function CardSheet({ cardId, onClose, onEdit, onOpenExpense }: {
         {bill && <span className="tiny t-muted">Next statement {short(bill.nextStatement)}, to pay by {short(bill.nextDue)}{a.autoPay && a.payFrom ? ` · bill paid from ${s.accounts.find((x) => x.id === a.payFrom)?.name ?? "another account"}` : ""}</span>}
         {usage && (
           <div className="col gap4">
-            <Progress value={usage.share} tone={usage.tone === "over" ? "over" : usage.tone === "near" ? "warn" : "ok"} />
+            <Progress label={t("{name}: limit used", { name: a.name })} value={usage.share} tone={usage.tone === "over" ? "over" : usage.tone === "near" ? "warn" : "ok"} />
             <span className="tiny" style={{ color: usage.tone === "over" ? "var(--danger)" : usage.tone === "near" ? "var(--warn)" : "var(--muted)" }}>
               {usage.available >= 0 ? `${money(usage.available)} available` : `${money(-usage.available)} over the limit`} of {money(usage.limit)}
               {usage.onEmi ? ` · ${money(usage.onEmi)} on EMI` : ""}

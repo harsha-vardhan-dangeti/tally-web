@@ -7,12 +7,16 @@ import { snapshot } from "../core/safeToSpend";
 import { formatMoney } from "../core/money";
 import { categoryMeta } from "../core/categories";
 
-/** The hero demo: Tally's real Smart add parser and budget maths, on a sample month. Nothing is stored. */
-
+/**
+ * The hero demo: Tally's real parser and budget maths, on a sample month. Nothing is stored.
+ *
+ * The sample is always on day 18 of a 30-day month, so index.html can carry the same figures and
+ * nothing changes when this script starts. e2e/landing.spec.ts checks that they match.
+ */
 const BUDGET = 30_000_00; // paise
+const SPENT_BEFORE = 15_050_00;
+const SAMPLE_DAY = new Date(2026, 5, 18);
 const now = new Date();
-// A plausible month so far: about ₹850 a day before today.
-const spentBefore = (now.getDate() - 1) * 850_00;
 const logged: ParsedExpense[] = [];
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -24,9 +28,8 @@ const total = (list: ParsedExpense[]) => list.filter((p) => p.kind === "expense"
 
 function renderBudget() {
   const today = total(logged.filter((p) => sameDay(p.date, now)));
-  // "Yesterday" on the 1st belongs to last month, so it doesn't count here.
-  const earlier = total(logged.filter((p) => !sameDay(p.date, now) && p.date.getMonth() === now.getMonth() && p.date.getFullYear() === now.getFullYear()));
-  const snap = snapshot(BUDGET, spentBefore + earlier + today, today, now);
+  const earlier = total(logged) - today;
+  const snap = snapshot(BUDGET, SPENT_BEFORE + earlier + today, today, SAMPLE_DAY);
   $("demo-safe").textContent = formatMoney(snap.leftToday);
   $("demo-spent").textContent = formatMoney(snap.spent);
   $("demo-left").textContent = formatMoney(snap.left);
@@ -125,3 +128,4 @@ try {
 
 renderParse();
 renderBudget();
+document.documentElement.dataset.demo = "ready";

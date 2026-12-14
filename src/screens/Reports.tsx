@@ -76,7 +76,7 @@ export function Reports({ onOpen }: { onOpen?: (e: Expense) => void }) {
     }));
     const restOut = spendingTotal - targets.reduce((t, n) => t + n.value, 0);
     if (restOut > 0) targets.push({ key: "out:other", label: `${groups.length - 6} more`, value: restOut, color: "var(--viz-muted)" });
-    if (totalIn > spendingTotal) targets.push({ key: "out:saved", label: "Left over", value: totalIn - spendingTotal, color: "var(--viz-cat-3)" });
+    if (totalIn > spendingTotal) targets.push({ key: "out:saved", label: "Not spent", value: totalIn - spendingTotal, color: "var(--viz-cat-3)" });
     return { sources, targets };
   }, [received, groups, groupBy, totalIn, spendingTotal]);
 
@@ -153,7 +153,7 @@ export function Reports({ onOpen }: { onOpen?: (e: Expense) => void }) {
               <>
                 <StatTile label="Income" value={category ? "—" : formatMoney(totalIn)} note={category ? "Not split by category" : `${received.length} payment${received.length === 1 ? "" : "s"}`} />
                 <StatTile label="Spending" value={formatMoney(spendingTotal)} note={`${spent.length} expense${spent.length === 1 ? "" : "s"}`} />
-                <StatTile label={totalIn >= spendingTotal ? "Left over" : "Overspent"} value={category ? "—" : formatMoney(Math.abs(totalIn - spendingTotal))}
+                <StatTile label={totalIn >= spendingTotal ? "Income minus spending" : "Overspent"} value={category ? "—" : formatMoney(Math.abs(totalIn - spendingTotal))}
                   tone={category || !totalIn ? undefined : totalIn >= spendingTotal ? "good" : "bad"}
                   delta={category || !totalIn ? undefined : totalIn >= spendingTotal ? "more came in than went out" : "more went out than came in"} />
                 <StatTile label="Savings rate" value={rate === null || category ? "—" : `${Math.round(rate * 100)}%`} note={rate === null ? "Log income to see it" : "of income kept"} />
@@ -183,7 +183,7 @@ export function Reports({ onOpen }: { onOpen?: (e: Expense) => void }) {
               </ChartCard>
               {months.length > 1 && (
                 <ChartCard className="span-2" title="Income and spending by month" subtitle="Hover or focus a month to see what was left over"
-                  table={<DataTable head={["Month", "Income", "Spending", "Left over"]}
+                  table={<DataTable head={["Month", "Income", "Spending", "Income minus spending"]}
                     rows={months.map((m) => [m.month.toLocaleDateString([], { month: "short", year: "numeric" }), formatMoney(m.income), formatMoney(m.spending),
                       `${m.net < 0 ? "−" : ""}${formatMoney(Math.abs(m.net))}`])} />}>
                   <PairedColumns ariaLabel={`Income and spending for ${months.length} months`}

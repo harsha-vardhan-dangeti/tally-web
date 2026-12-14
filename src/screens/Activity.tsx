@@ -62,16 +62,18 @@ export function SwipeExpense({ e, onOpen }: { e: Expense; onOpen: () => void }) 
   );
 }
 
-export function ChipButton({ chip, onEdit }: { chip: Chip; onEdit: (c: Chip) => void }) {
+/** `editing`: a tap opens the repeat's editor instead of logging it, for anyone who can't hold it down. */
+export function ChipButton({ chip, editing, onEdit }: { chip: Chip; editing?: boolean; onEdit: (c: Chip) => void }) {
   const log = () => {
     const e = addExpense({ amount: chip.amount, category: chip.category, note: chip.title, source: "manual" });
     navigator.vibrate?.(10);
     showToast(`Logged ${chip.title} · ${formatMoney(chip.amount)}`, () => deleteExpense(e.id, false));
   };
-  const press = useLongPress(log, () => onEdit(chip));
+  const press = useLongPress(() => (editing ? onEdit(chip) : log()), () => onEdit(chip));
+  const what = `${chip.title} · ${formatMoney(chip.amount)}`;
   return (
-    <button className="chip" {...press} aria-label={`Log ${chip.title}, ${formatMoney(chip.amount)}. Long press for options`}>
-      {chip.title} · {formatMoney(chip.amount)}
+    <button className="chip" {...press} aria-label={editing ? t("Edit {what}", { what }) : t("Log {what}", { what })}>
+      {editing && <Icon name="edit" size={14} />}{what}
     </button>
   );
 }
@@ -82,7 +84,7 @@ const KIND_CHIPS: [Filter, ActivityItem["kind"], string][] = [["@income", "incom
 const isKind = (f: Filter | null): f is "@income" | "@transfer" | "@people" => !!f && f.startsWith("@");
 
 /** Everything that happened, month by month, as a list or a calendar: expenses, income, transfers and money with people. */
-export function Activity({ onOpen, onAdd, onSearch }: { onOpen: (e: Expense) => void; onAdd: (day?: Date) => void; onSearch: () => void }) {
+export function Activity({ onOpen, onAdd, onSearch, onImport }: { onOpen: (e: Expense) => void; onAdd: (day?: Date) => void; onSearch: () => void; onImport: () => void }) {
   const s = useTally();
   const [offset, setOffset] = useState(0);
   const [filter, setFilter] = useState<Filter | null>(null);
@@ -199,8 +201,13 @@ export function Activity({ onOpen, onAdd, onSearch }: { onOpen: (e: Expense) => 
       ) : groups.length === 0 ? (
         <div className="card">
           <Empty title={filter ? `No ${label.toLowerCase() === "income" ? "income" : label} this month` : isCurrent ? "Nothing logged yet" : "Nothing this month"}
-            body="Tap a repeat on Home, press + or N, or type a sentence with Smart add."
-            action={isCurrent && !filter ? <button className="btn primary" onClick={() => onAdd()}>Log an expense</button> : undefined} />
+            body={t("Press + to add what you spent, or bring in past payments from your bank statement.")}
+            action={filter ? undefined : (
+              <div className="row gap8 wrap centre">
+                {isCurrent && <button className="btn primary" onClick={() => onAdd()}>{t("Log an expense")}</button>}
+                <button className="btn" onClick={onImport}><Icon name="upload" size={16} />{t("Import a bank statement")}</button>
+              </div>
+            )} />
         </div>
       ) : (
         groups.map(([day, items]) => (
@@ -212,7 +219,7 @@ export function Activity({ onOpen, onAdd, onSearch }: { onOpen: (e: Expense) => 
             <div className="card flush">
               {items.map((x) => x.kind === "expense" ? <SwipeExpense key={x.key} e={x.expense} onOpen={() => onOpen(x.expense)} />
                 : x.kind === "income" ? (
-                  <button key={x.key} className="row-btn" onClick={() => setIncomeEdit({ income: x.income, day: new Date(x.at) })} aria-label={`Edit income ${x.income.source || ""}`}>
+                  <button key={x.key} className="row-btn" onClick={() => setIncomeEdit({ income: x.income, day: new Date(x.at) })}>
                     <IncomeRowView x={x.income} />
                   </button>
                 ) : (

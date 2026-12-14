@@ -118,7 +118,7 @@ export function CategoryEditor({ value, used, onClose, onSaved }: {
         <input type="text" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="gym, protein, cult" />
       </Field>
       <p className="t-muted tiny" style={{ margin: 0 }}>
-        Smart add, receipts and bank imports put an expense here when these words appear{custom ? ", as well as the category's name" : ""}.
+        Sentences you type, receipts and bank imports put an expense here when these words appear{custom ? ", as well as the category's name" : ""}.
       </p>
 
       {def?.id !== "other" && (

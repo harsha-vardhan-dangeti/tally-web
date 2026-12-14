@@ -3,6 +3,7 @@ import { sanitizeRules } from "../core/rules";
 import { isCurrency } from "../core/money";
 import { isLang } from "../i18n";
 import type { LedgerKind } from "../core/people";
+import { readHomeCards } from "../core/homeCards";
 import { readBudgetHistory } from "../core/safeToSpend";
 import { readMethodAccounts, readMissed, readScheduledTransfers, readSubcategories } from "./store";
 import type {
@@ -200,7 +201,7 @@ export function parseBackup(text: string): Backup {
   if (typeof s.onboarded === "boolean") settings.onboarded = s.onboarded;
   if (Number.isSafeInteger(s.monthlyBudget) && (s.monthlyBudget as number) >= 0) settings.monthlyBudget = s.monthlyBudget as number;
   if (Number.isSafeInteger(s.reserve) && (s.reserve as number) >= 0) settings.reserve = s.reserve as number;
-  Object.assign(settings, readBudgetHistory(s.budgetHistory));
+  Object.assign(settings, readBudgetHistory(s.budgetHistory), readHomeCards(s.homeCards));
   if (Number.isSafeInteger(s.monthlyIncome) && (s.monthlyIncome as number) >= 0) settings.monthlyIncome = s.monthlyIncome as number;
   if (typeof s.defaultAccount === "string" && s.defaultAccount) settings.defaultAccount = s.defaultAccount;
   if (isCurrency(s.currency)) settings.currency = s.currency;

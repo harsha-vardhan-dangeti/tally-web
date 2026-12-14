@@ -25,6 +25,10 @@ Tally shows what's safe to spend today, and keeps your accounts, cards, bills an
 3. Enter your monthly budget, including rent and other bills. Tally works out your **safe to spend today** from it.
 4. Add your bank accounts and cards in **Accounts**, so each expense moves the right balance.
 
+**More options** on the budget step takes your monthly income and the day your month starts, such as payday. If you close Tally halfway, it picks up where you left off.
+
+**Want to look around first?** Open <https://tally-web-kappa.vercel.app/demo>. It's the whole app with made-up money, kept apart from your own records. **Start over** puts the sample back, and **Use my own money** leaves it.
+
 To use Tally like an app, open it on your phone and choose **Add to Home Screen** from the browser's share menu. It works offline after the first load.
 
 ## Find your way around
@@ -39,6 +43,8 @@ To use Tally like an app, open it on your phone and choose **Add to Home Screen*
 | **People** | Who owes you, and who you owe |
 | **Inbox** | Payments captured by a Shortcut, waiting for you to confirm. It appears only when something is waiting |
 
+Under the main figure, Home has buttons for **Expense**, **Income**, **Scan receipt** and **Import**. **Customise Home**, at the bottom, hides the cards you don't need and changes their order. A card appears only when it has something to show.
+
 On a phone, Reports, Plan, People, Inbox and Settings are under **More**.
 
 **Keyboard shortcuts on a computer**
@@ -48,7 +54,7 @@ On a phone, Reports, Plan, People, Inbox and Settings are under **More**.
 | `N` | New expense |
 | `I` | New income |
 | `G` | New group bill |
-| `S` | Smart add |
+| `S` | Type or scan |
 | `/` | Search |
 | `Esc` | Closes what's open |
 
@@ -78,7 +84,7 @@ Press **+**. At the top of Quick add, choose **Expense**, **Income** or **Group 
 - Choose the account it was **Paid from**, and the date if it wasn't today.
 - Swipe up on **Save** to save and add another.
 
-**Smart add** (long-press **+**, or press `S`) reads plain sentences, one expense per line:
+**Type or scan** (long-press **+**, or press `S`) reads plain sentences, one expense per line. It used to be called Smart add.
 
 | You type | Tally understands |
 |---|---|
@@ -92,9 +98,9 @@ Press **+**. At the top of Quick add, choose **Expense**, **Income** or **Group 
 
 Check the preview before you save. Tap a line to change its amount, type, date or category. If Tally isn't sure which number is the amount, or whether you spent it, it asks first. A line with no amount is named, so nothing is skipped quietly.
 
-It can also read a photo of a receipt. The text and the photo stay on your device.
+It can also read a photo of a receipt: press **Scan receipt** on Home. The text and the photo stay on your device.
 
-**One-tap repeats** on Home log a regular expense, like coffee, with one tap. Long-press one to change the amount, edit it or remove it.
+**One-tap repeats** on Home log a regular expense, like coffee, with one tap. Press **Edit** above them, or long-press one, to change the amount, edit it or remove it.
 
 **Open an expense** to change anything about it: split it, repeat it monthly, add a subcategory or tags, record it in another currency, or leave it out of the budget. In a list, swipe left to edit or delete, and right to split or repeat.
 
@@ -185,14 +191,14 @@ A group is a set of people you share bills with, like a flat or a trip. Find gro
 - **Cash flow:** where the money went, income against spending by month, and your savings rate.
 - **Spending:** grouped by category, place, payment method, subcategory or tag, with every expense listed. Pick a category to see its bills, subscriptions and expenses together.
 
-**Monthly recap:** tap the safe-to-spend card on Home for a month-end forecast, what changed since last month, your biggest spend and your logging streak. **Share** turns it into a picture, with amounts hidden unless you turn them on.
+**Monthly recap:** press **Month so far** on Home for a month-end forecast, what changed since last month, your biggest spend and your logging streak. **Share** turns it into a picture, with amounts hidden unless you turn them on.
 
 Bills that someone else paid are grouped as **Paid by others**. **Export CSV** saves the report.
 
 ## Import a bank statement
 
 1. Download the statement from net banking as PDF, Excel or CSV.
-2. In Tally, open **Settings → Import bank statement** and choose the file. A locked PDF asks for its password.
+2. In Tally, press **Import** on Home and choose the file. It's also in Settings. A locked PDF asks for its password.
 3. Check the rows. Ones that look like something you've logged, or a transfer, start unticked.
 4. Import. Importing the same statement again never adds a row twice.
 
@@ -209,7 +215,8 @@ Use the Action Button, Back Tap, Siri or Apple Pay to log without opening Tally 
 | `/app?log=180&note=Coffee&cat=food` | Logs ₹180 straight away. Add `&account=` to name the account |
 | `/app?capture=640&merchant=Amazon` | Puts a payment in Inbox to confirm. Add `&card=` to name the card |
 | `/app?add` | Opens Quick add |
-| `/app?smart` | Opens Smart add |
+| `/app?smart` | Opens Type or scan |
+| `/app?feedback` | Opens Send feedback, even before Tally is set up |
 
 1. In the Shortcuts app, make a shortcut with the action **Open URLs** and the full link, for example `https://tally-web-kappa.vercel.app/app?log=180&note=Coffee&cat=food`.
 2. Assign it to the Action Button or Back Tap, or run it with Siri.

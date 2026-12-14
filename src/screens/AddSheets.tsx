@@ -151,9 +151,9 @@ export function QuickAdd({ open, onClose, onSmart, onIncome, onGroupBill, initia
         </div>
       )}
 
-      <div className="row gap8">
-        <div style={{ flex: 1, minWidth: 0 }}><AccountSelect label={t("Paid from")} value={account} onChange={setAccount} /></div>
-        <input aria-label="Date" type="date" value={date} max={toLocalInput(new Date())} onChange={(e) => setDate(e.target.value)} style={{ flex: 1 }} />
+      <div className="row pair gap8">
+        <div><AccountSelect label={t("Paid from")} value={account} onChange={setAccount} /></div>
+        <input aria-label="Date" type="date" value={date} max={toLocalInput(new Date())} onChange={(e) => setDate(e.target.value)} />
       </div>
       <AccountHint account={account} amount={amount} />
       <input type="text" aria-label={t("Merchant or note")} placeholder={t("Merchant or note (optional)")} value={note} onChange={(e) => setNote(e.target.value)} />
@@ -183,13 +183,14 @@ export function QuickAdd({ open, onClose, onSmart, onIncome, onGroupBill, initia
   );
 }
 
-export function SmartAdd({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** `scan`: opened to read a receipt, so the photo picker comes up straight away. */
+export function SmartAdd({ open, scan: scanNow, onClose }: { open: boolean; scan?: boolean; onClose: () => void }) {
   const s = useTally();
   const [text, setText] = useState("");
   const [scanning, setScanning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (open) { setText(""); setError(null); setFixes({}); setEditing(null); } }, [open]);
+  useEffect(() => { if (open) { setText(""); setError(null); setFixes({}); setEditing(null); if (scanNow) fileRef.current?.click(); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Corrections belong to the line they were made on, so typing another line keeps them.
   const [fixes, setFixes] = useState<Record<string, Partial<Draft>>>({});
@@ -249,7 +250,7 @@ export function SmartAdd({ open, onClose }: { open: boolean; onClose: () => void
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title={t("Smart add")}>
+    <Sheet open={open} onClose={onClose} title={t("Type or scan")}>
       <label className="field">
         <span>{t("Write it how you'd say it, one per line")}</span>
         <textarea rows={4} autoFocus value={text} onChange={(e) => setText(e.target.value)}
@@ -258,7 +259,7 @@ export function SmartAdd({ open, onClose }: { open: boolean; onClose: () => void
       <p className="t-muted tiny" style={{ margin: 0 }}>{t("Tip: tap the microphone on your phone's keyboard to dictate instead of typing.")}</p>
 
       <div className="row gap8">
-        <button className="btn" onClick={() => fileRef.current?.click()} disabled={!!scanning}>
+        <button className="btn fit" onClick={() => fileRef.current?.click()} disabled={!!scanning}>
           <Icon name="scan" size={18} />{scanning ?? t("Scan a receipt photo")}
         </button>
         <input ref={fileRef} type="file" accept="image/*" capture="environment" hidden

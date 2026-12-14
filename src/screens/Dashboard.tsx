@@ -1,8 +1,11 @@
-import { useContext, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useContext, useMemo, useState, type ReactNode } from "react";
 import {
   accountsNow, backupOverdueDays, billsIn, budgetSnapshot, budgetSpent, cardActivity, cardLimitUsage, cardSpendByMonth, cardStatus, counts, homeBalance, inMonth, investmentsSummary,
   missedDues, nextDue, recurringSuggestions, unlinkedCardExpenses, unlinkedGroups, useTally, type Account, type Chip, type Expense,
 } from "../data/store";
+import { DEMO } from "../data/demo";
+import { useCloud } from "../data/cloud";
+import { homeCards, type HomeCard } from "../core/homeCards";
 import { addMonths, dayOfMonth, daysInMonth, monthKey, monthLabel, monthRange } from "../core/budget";
 import { people, peopleTotals } from "../core/people";
 import { loanStatus } from "../core/loans";
@@ -18,6 +21,7 @@ import { BarList, LegendItem, PaceChart, Sparkline } from "../ui/charts";
 import { CardSheet } from "../ui/CardSheet";
 import { SafeToSpendSheet } from "../ui/SafeToSpendSheet";
 import { MissedSheet } from "../ui/MissedSheet";
+import { homeCardTitle, HomeCardsSheet } from "../ui/HomeCardsSheet";
 import { LinkAccountsSheet } from "../ui/LinkAccountsSheet";
 import { TallyMarks } from "../ui/tally";
 import { ProfileButton, ShellContext } from "../ui/ProfileMenu";
@@ -29,14 +33,25 @@ const RECAP_SEEN = "tally:recapSeen";
 const HELD_SEEN = "tally:heldBackSeen";
 const seenRecap = (key: string) => { try { return localStorage.getItem(RECAP_SEEN) === key; } catch { return false; } };
 
-/** Home: today's number first, then this month at a glance. Each card leads to the screen with the detail. */
-export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go }: {
-  onOpen: (e: Expense) => void; onAdd: (day?: Date) => void; onSearch: () => void; onRecap: () => void; onInbox: () => void;
-  onSettings: () => void; go: (to: Destination) => void;
+/** Notices shown before "more": a wall of them hides the one that matters. */
+const NOTICES = 2;
+
+/**
+ * Home: today's number first, then the ways to add money in and out, then cards in the order the person
+ * chose (see core/homeCards.ts). Each card leads to the screen with the detail, and waits until it has some.
+ */
+export function Home({ onOpen, onAdd, onIncome, onScan, onImport, onSearch, onRecap, onInbox, onSettings, go }: {
+  onOpen: (e: Expense) => void; onAdd: (day?: Date) => void; onIncome: () => void; onScan: () => void; onImport: () => void;
+  onSearch: () => void; onRecap: () => void; onInbox: () => void; onSettings: () => void; go: (to: Destination) => void;
 }) {
   const s = useTally();
   const [chipMenu, setChipMenu] = useState<Chip | null>(null);
   const [newChip, setNewChip] = useState(false);
+  const [editChips, setEditChips] = useState(false);
+  const [customising, setCustomising] = useState(false);
+  const [allNotices, setAllNotices] = useState(false);
+  // Someone signed in has a copy in their account, and the demo has nothing to lose.
+  const safe = useCloud().user !== null || DEMO;
   const shell = useContext(ShellContext);
   const now = new Date();
   const snap = budgetSnapshot(s, now);
@@ -47,7 +62,7 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
   const received = s.incomes.filter((x) => x.receivedAt >= start.getTime() && x.receivedAt < end.getTime()).reduce((t, x) => t + x.amount, 0);
   const income = received || s.settings.monthlyIncome;
   const rate = savingsRate(income, snap.spent);
-  // Six on wide screens (three rows of two); phones show the first four.
+  // Six beside the main figure on wide screens; four elsewhere.
   const recent = s.expenses.filter((e) => !e.pending).slice(0, 6);
   const found = useMemo(() => recurringSuggestions(s, now.getTime()), [s.expenses, s.bills, s.settings.dismissedRecurring]); // eslint-disable-line react-hooks/exhaustive-deps
   // Insights compare months, so only monthly budgets go in.
@@ -95,7 +110,7 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
   const lastKey = monthKey(lastMonth);
   const [recapSeen, setRecapSeen] = useState(() => seenRecap(lastKey));
   const lastMonthCount = useMemo(() => inMonth(s.expenses, lastMonth).filter(counts).length, [s.expenses, lastKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const offerRecap = dayOfMonth(now) <= 7 && lastMonthCount >= 5 && !recapSeen;
+  const offerRecap = !DEMO && dayOfMonth(now) <= 7 && lastMonthCount >= 5 && !recapSeen;
   const markRecapSeen = () => { try { localStorage.setItem(RECAP_SEEN, lastKey); } catch { /* storage blocked */ } setRecapSeen(true); };
   const netWorth = series[series.length - 1]?.net ?? 0;
   // Only against a month with account balances recorded: loans alone would make a huge false jump.
@@ -133,11 +148,250 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
   // Safe to spend used to ignore bills still to come. Say once why the figure is lower.
   const [heldSeen, setHeldSeen] = useState(() => { try { return localStorage.getItem(HELD_SEEN) !== null; } catch { return true; } });
   const markHeldSeen = () => { try { localStorage.setItem(HELD_SEEN, "1"); } catch { /* storage blocked */ } setHeldSeen(true); };
-  const explainHeld = snap.hasBudget && snap.due > 0 && !heldSeen;
-  const backupDays = backupOverdueDays(s);
+  const explainHeld = !DEMO && snap.hasBudget && snap.due > 0 && !heldSeen;
+  const backupDays = safe ? null : backupOverdueDays(s);
   const hour = now.getHours();
   const loggedToday = month.some((e) => new Date(e.occurredAt).toDateString() === now.toDateString());
   const foundMonthly = found.filter((r) => !r.maybeStopped).reduce((t, r) => t + r.monthlyCost, 0);
+
+  // Most urgent first.
+  const notices: { key: string; node: ReactNode }[] = [];
+  const notice = (key: string, show: boolean, node: ReactNode) => { if (show) notices.push({ key, node }); };
+  notice("inbox", pending > 0, (
+    <button className="banner" onClick={onInbox}>
+      <Icon name="inbox" size={20} />
+      <span className="grow">{pending === 1 ? t("1 captured payment to review") : t("{n} captured payments to review", { n: pending })}</span>
+      <Icon name="next" size={16} />
+    </button>
+  ));
+  notice("missed", missed > 0, (
+    <button className="banner" onClick={() => setMissedOpen(true)}>
+      <Icon name="repeat" size={20} />
+      <span className="grow">{missed === 1 ? t("1 repeating entry came due while you were away") : t("{n} repeating entries came due while you were away", { n: missed })}</span>
+      <Icon name="next" size={16} />
+    </button>
+  ));
+  notice("backup", backupDays !== null, (
+    <button className="banner" onClick={onSettings}>
+      <Icon name="download" size={20} />
+      <span className="grow">{s.settings.lastBackupAt
+        ? t("Last backup was {n} days ago. Your data lives only in this browser.", { n: backupDays ?? 0 })
+        : t("You haven't backed up yet. Your data lives only in this browser.")}</span>
+      <Icon name="next" size={16} />
+    </button>
+  ));
+  notice("held", explainHeld, (
+    <div className="banner info">
+      <Icon name="info" size={20} />
+      <button className="grow" onClick={() => { markHeldSeen(); setHowOpen(true); }}>
+        {t("Safe to spend now holds back {amount} for bills still to come, so it's lower than before.", { amount: formatMoney(snap.due) })}
+      </button>
+      <button className="icon-btn" aria-label={t("Dismiss")} onClick={markHeldSeen}><Icon name="close" size={16} /></button>
+    </div>
+  ));
+  notice("recap", offerRecap, (
+    <div className="banner info recap-banner">
+      <Icon name="sparkle" size={20} />
+      <button className="grow" onClick={() => { markRecapSeen(); shell.openRecapShare("last"); }}>
+        {t("Your {month} recap is ready. Share it?", { month: monthLabel(lastMonth, dateLocale()) })}
+      </button>
+      <button className="icon-btn" aria-label={t("Dismiss")} onClick={markRecapSeen}><Icon name="close" size={16} /></button>
+    </div>
+  ));
+  notice("found", foundMonthly > 0, (
+    <button className="banner info" onClick={() => go("plan")}>
+      <Icon name="repeat" size={20} />
+      <span className="grow">{found.length === 1
+        ? t("1 repeating charge found, about {amount} a month. Check it in Plan.", { amount: formatMoney(foundMonthly) })
+        : t("{n} repeating charges found, about {amount} a month. Check them in Plan.", { n: found.length, amount: formatMoney(foundMonthly) })}</span>
+      <Icon name="next" size={16} />
+    </button>
+  ));
+  notice("today", !loggedToday && hour >= 19 && month.length > 0, (
+    <button className="banner info" onClick={() => onAdd()}><Icon name="plus" size={20} /><span className="grow">{t("Anything to log for today?")}</span></button>
+  ));
+  const shownNotices = allNotices ? notices : notices.slice(0, NOTICES);
+  const moreNotices = notices.length - shownNotices.length;
+
+  /** What each card shows, or null while it has nothing to say. */
+  const content: Record<HomeCard, ReactNode> = {
+    month: stats.count > 0 || received > 0 || prevStats.total > 0 ? (
+      <DashCard className="dash-month" title={homeCardTitle("month")} sub={monthLabel(now, dateLocale())} action={t("Reports")} onAction={() => go("reports")}>
+        {note && (
+          <div className={`dash-note ${note.tone}`}>
+            <Icon name={note.tone === "warn" ? "alert" : note.tone === "good" ? "check" : "info"} size={16} />
+            <span><strong>{note.title}.</strong> {note.detail}</span>
+          </div>
+        )}
+        <div className="dash-stats">
+          <Stat label={t("Spent")} value={formatMoney(stats.total)}
+            detail={prevStats.total > 0 && prevSame > 0 ? (Math.abs(stats.total / prevSame - 1) < 0.005 ? t("About the same as by this day last month") : stats.total > prevSame
+              ? t("{pct}% more than by this day last month", { pct: Math.round((stats.total / prevSame - 1) * 100) })
+              : t("{pct}% less than by this day last month", { pct: Math.round((1 - stats.total / prevSame) * 100) })) : undefined}
+            tone={prevSame > 0 && stats.total > prevSame * 1.1 ? "warn" : prevSame > 0 && stats.total < prevSame ? "good" : undefined} />
+          <Stat label={received ? t("Income") : t("Expected income")} value={income ? formatMoney(income) : "—"}
+            detail={income ? undefined : t("Add income to see what's left")} />
+          <Stat label={!income || income >= stats.total ? t("Income minus spending") : t("Overspent")} value={income ? formatMoney(Math.abs(income - stats.total)) : "—"}
+            detail={rate !== null && rate > 0 ? t("{n}% saved", { n: Math.round(rate * 100) }) : undefined} tone={income && income < stats.total ? "warn" : undefined} />
+          <Stat label={t("A day, on average")} value={formatMoney(stats.dailyAvg)}
+            detail={stats.projected !== null && stats.elapsed < stats.days ? t("About {amount} by month end", { amount: formatMoney(stats.projected) }) : undefined} />
+        </div>
+        {stats.count > 0 && (
+          <div className="dash-pace">
+            <PaceChart days={stats.days} elapsed={stats.elapsed} current={cumulative(stats.daily)} previous={cumulative(prevStats.daily)}
+              budget={snap.hasBudget ? snap.budget : 0} projected={stats.projected} monthName={monthLabel(now, dateLocale())} prevName={monthLabel(addMonths(now, -1), dateLocale())} />
+            <div className="viz-legend">
+              <LegendItem kind="line" label={monthLabel(now, dateLocale())} />
+              {stats.projected !== null && stats.elapsed < stats.days && <LegendItem kind="dash" label={t("Estimate at this pace")} />}
+              {prevStats.total > 0 && <LegendItem kind="muted" label={monthLabel(addMonths(now, -1), dateLocale())} />}
+              {snap.hasBudget && <LegendItem kind="ref" label={t("Even budget pace")} />}
+            </div>
+          </div>
+        )}
+      </DashCard>
+    ) : null,
+
+    upcoming: upcoming.length > 0 ? (
+      <DashCard title={homeCardTitle("upcoming")} sub={t("{amount} in 14 days", { amount: formatMoney(upcomingTotal) })} action={t("Plan")} onAction={() => go("plan")}>
+        <ul className="due-list">
+          {upcoming.slice(0, 4).map((u) => {
+            const d = new Date(u.at);
+            const soon = u.at - now.getTime() < 3 * 86_400_000;
+            return (
+              <li key={u.key}>
+                <span className={`due-date${soon ? " soon" : ""}`}><strong>{d.getDate()}</strong><span>{d.toLocaleDateString(dateLocale(), { month: "short" })}</span></span>
+                <span className="grow col">
+                  <span className="t-strong ellipsis">{u.name}</span>
+                  <span className="tiny t-muted">{u.found ? t("Found in your spending") : categoryMeta(u.category).title}</span>
+                </span>
+                <span className="num t-strong">{formatMoney(u.amount)}</span>
+              </li>
+            );
+          })}
+          {upcoming.length > 4 && <li className="tiny t-muted">{t("and {n} more", { n: upcoming.length - 4 })}</li>}
+        </ul>
+      </DashCard>
+    ) : null,
+
+    where: where.length > 0 || otherBudgets.length > 0 ? (
+      <DashCard title={homeCardTitle("where")} sub={prevStats.total > 0 ? t("Against the same days last month") : undefined} action={t("Reports")} onAction={() => go("reports")}>
+        {where.length > 0 && (
+          <BarList markerLabel={t("budget")} rows={where.map((c) => {
+            const before = prevByCat.get(c.category) ?? 0;
+            const diff = c.total - before;
+            return {
+              key: c.category, lead: <CategoryIcon category={c.category} size={32} />, label: categoryMeta(c.category).title, value: c.total, marker: c.limit,
+              // How it compares with the same days last month, beside the name; over budget wins.
+              flag: c.limit && c.total > c.limit ? <span className="tiny t-strong t-danger">{t("Over budget")}</span>
+                : prevStats.total > 0 && diff !== 0 ? <span className={`tiny num ${diff < 0 ? "t-good" : before && diff > before * 0.25 ? "t-warn" : "t-muted"}`}>
+                  {diff > 0 ? "▲" : "▼"} {formatMoney(Math.abs(diff))}</span> : undefined,
+            };
+          })} />
+        )}
+        {otherSpend > 0 && <span className="tiny t-muted">{t("{amount} in other categories", { amount: formatMoney(otherSpend) })}</span>}
+        {otherBudgets.map((b) => <BudgetMini key={b.category} label={`${categoryMeta(b.category).title} · ${b.period === "week" ? t("this week") : t("this year")}`} spent={b.spent} limit={b.limit} />)}
+      </DashCard>
+    ) : null,
+
+    recent: (
+      <DashCard className="dash-recent" title={homeCardTitle("recent")} action={t("All activity")} onAction={() => go("activity")} flush>
+        {recent.length === 0 ? (
+          <div className="dash-empty">
+            <p className="t-muted small flat">{t("Nothing logged yet. Tap a repeat above, or press + to add what you spent.")}</p>
+            <button className="btn primary" onClick={() => onAdd()}>{t("Log an expense")}</button>
+            <button className="btn" onClick={onImport}><Icon name="upload" size={16} />{t("Import a bank statement")}</button>
+          </div>
+        ) : (
+          <div className="recent-list">
+            {recent.map((e) => <button key={e.id} className="row-btn" onClick={() => onOpen(e)}><ExpenseRowView e={e} /></button>)}
+          </div>
+        )}
+      </DashCard>
+    ),
+
+    cards: cards.length > 0 || unlinked.length > 0 ? (
+      <DashCard title={homeCardTitle("cards")} sub={cardsSub(s, cards)} action={t("Accounts")} onAction={() => go("accounts")}>
+        <div className="col gap12">
+          {cards.slice(0, 4).map((a) => {
+            const u = cardLimitUsage(a, s);
+            const bill = cardStatus(a, s, now);
+            const act = cardActivity(a, s, now, 1);
+            const spent = act.periods[0]?.spent ?? 0;
+            const line = bill?.due
+              ? t("{amount} due {date}", { amount: formatMoney(bill.due.amount), date: bill.due.date.toLocaleDateString(dateLocale(), { day: "numeric", month: "short" }) })
+              : spent ? (a.statementDay ? t("{amount} spent this statement", { amount: formatMoney(spent) }) : t("{amount} spent this month", { amount: formatMoney(spent) }))
+              : a.tracked ? t("Nothing spent on it yet") : t("Tap to have it follow your expenses");
+            return (
+              <button key={a.id} className="col gap4 card-dash-row" onClick={() => setCardOpen(a.id)}>
+                <span className="row between small wide">
+                  <span className="t-strong ellipsis">{a.name}</span>
+                  <span className={`num t-strong${act.owed > 0 ? " t-warn" : ""}`}>{act.owed < 0 ? "+" : ""}{formatMoney(Math.abs(act.owed))}</span>
+                </span>
+                {u && <Progress label={t("{name}: limit used", { name: a.name })} value={u.share} tone={u.tone === "over" ? "over" : u.tone === "near" ? "warn" : "ok"} />}
+                <span className="tiny t-muted">{line}</span>
+              </button>
+            );
+          })}
+          {cardThis > 0 && (
+            <span className="tiny t-muted">{cardPrev > 0
+              ? t("{amount} on cards this month, {prev} by this day last month", { amount: formatMoney(cardThis), prev: formatMoney(cardPrev) })
+              : t("{amount} on cards this month", { amount: formatMoney(cardThis) })}</span>
+          )}
+          {unlinked.length > 0 && (
+            <div className="row between gap8">
+              <span className="tiny t-warn">{t("{amount} paid by “Credit card” isn't on any card yet", { amount: formatMoney(unlinked.reduce((x, e) => x + e.amount, 0)) })}</span>
+              {cards.length > 0
+                ? <button className="btn ghost small-btn" onClick={() => setCardOpen(cards[0].id)}>{t("Choose the card")}</button>
+                : <button className="btn ghost small-btn" onClick={() => go("accounts")}>{t("Add your card")}</button>}
+            </div>
+          )}
+        </div>
+      </DashCard>
+    ) : null,
+
+    worth: s.accounts.length > 0 || s.loans.length > 0 || looseCount > 0 || owe.owedToYou > 0 || owe.youOwe > 0 ? (
+      <DashCard title={homeCardTitle("worth")} sub={t("What you have, minus what you owe")} action={t("Accounts")} onAction={() => go("accounts")}>
+        {(s.accounts.length > 0 || s.loans.length > 0) && (
+          <>
+            <div className="row between gap12 end wrap">
+              <div className="col gap4">
+                <span className="display num figure-m">{netWorth < 0 ? "−" : ""}{formatMoney(Math.abs(netWorth))}</span>
+                {prevNet !== null && prevNet !== netWorth && (
+                  <span className={`tiny t-strong ${netWorth > prevNet ? "in" : "out"}`}>{netWorth > prevNet ? "▲" : "▼"} {t("{amount} since last month", { amount: formatMoney(Math.abs(netWorth - prevNet)) })}</span>
+                )}
+              </div>
+              <Sparkline values={series.map((p) => p.net)} />
+            </div>
+            <dl className="dash-breakdown">
+              {worth.map((r) => (
+                <div key={r.label}>
+                  <dt>{r.label}{r.detail && <span className="tiny t-muted"> · {r.detail}</span>}</dt>
+                  <dd className={`num${r.value < 0 ? " owe" : ""}`}>{r.value < 0 ? "−" : ""}{formatMoney(Math.abs(r.value))}</dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+        {looseCount > 0 && (
+          <div className="row between gap8">
+            <span className="tiny t-warn">{looseCount === 1
+              ? t("1 entry isn't linked to any of your accounts")
+              : t("{n} entries aren't linked to any of your accounts", { n: looseCount })}</span>
+            <button className="btn ghost small-btn" onClick={() => setIncomeLink(true)}>{t("Link them")}</button>
+          </div>
+        )}
+        {(owe.owedToYou > 0 || owe.youOwe > 0) && (
+          <button className="dash-people" onClick={() => go("people")}>
+            <Icon name="split" size={16} />
+            <span className="grow small">{[owe.owedToYou ? t("{amount} owed to you", { amount: formatMoney(owe.owedToYou) }) : "", owe.youOwe ? t("you owe {amount}", { amount: formatMoney(owe.youOwe) }) : ""].filter(Boolean).join(" · ")}</span>
+            <Icon name="next" size={14} />
+          </button>
+        )}
+      </DashCard>
+    ) : null,
+  };
+  // The first card sits beside the main figure on wide screens; the rest fill the columns below.
+  const [lead, ...others] = homeCards(s.settings.homeCards).filter((c) => !c.hidden && content[c.id] !== null);
 
   return (
     <div className="page dash">
@@ -155,276 +409,73 @@ export function Home({ onOpen, onAdd, onSearch, onRecap, onInbox, onSettings, go
       </header>
 
       <div className="dash-side col gap16">
-      <section className="hero dash-hero" role="button" tabIndex={0} onClick={onRecap} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onRecap(); } }}
-        aria-label="This month so far. Opens the month recap">
-        <div className="row between" style={{ alignItems: "flex-start", gap: 12 }}>
+      {/* A tap anywhere on it opens the recap; the button inside does the same for the keyboard and screen readers. */}
+      <section className="hero dash-hero" aria-labelledby="hero-label" onClick={onRecap}>
+        <div className="row between gap12 top">
           <div className="col gap4">
-            <span className="label">{snap.hasBudget ? t("Safe to spend today") : t("Spent this month")}</span>
+            <span className="label" id="hero-label">{snap.hasBudget ? t("Safe to spend today") : t("Spent this month")}</span>
             <span className="amount display num">{formatMoney(snap.hasBudget ? snap.leftToday : snap.spent)}</span>
           </div>
           {snap.hasBudget && <span className="pill num">{t("{spent} of {budget}", { spent: formatMoney(snap.spent), budget: formatMoney(snap.budget) })}</span>}
         </div>
         <TallyMarks days={days} today={dayOfMonth(now)} />
         {snap.hasBudget ? (
-          <>
           <div className="stats">
-            <div className="col"><span>{snap.left >= 0 ? t("Left this month") : t("Over budget")}</span><span className="num">{formatMoney(Math.abs(snap.left))}</span></div>
+            <div className="col"><span>{snap.left >= 0 ? t("Budget left") : t("Over budget")}</span><span className="num">{formatMoney(Math.abs(snap.left))}</span></div>
             <div className="col"><span>{t("Days left")}</span><span className="num">{snap.daysLeft}</span></div>
             <div className="col"><span>{t("Spent today")}</span><span className="num">{formatMoney(snap.spentToday)}</span></div>
           </div>
-            <button className="hero-how" onClick={(e) => { e.stopPropagation(); setHowOpen(true); }}>
-              <span>{snap.shortBy > 0 ? t("Spending and bills go {amount} past this month's budget.", { amount: formatMoney(snap.shortBy) })
-                : snap.limitedByMoney ? t("Limited to what's free in your accounts.")
-                : snap.due > 0 ? t("{amount} held back for bills still to come.", { amount: formatMoney(snap.due) }) : null}</span>
-              <span className="hero-how-link">{t("How is this calculated?")}</span>
-            </button>
-          </>
         ) : (
-          <button className="btn" style={{ whiteSpace: "normal" }} onClick={(e) => { e.stopPropagation(); onSettings(); }}>{t("Set a monthly budget to see what's safe each day")}</button>
+          <button className="btn" onClick={(e) => { e.stopPropagation(); onSettings(); }}>{t("Set a monthly budget to see what's safe each day")}</button>
         )}
+        <div className="hero-foot">
+          <span>{!snap.hasBudget ? null
+            : snap.shortBy > 0 ? t("Spending and bills go {amount} past this month's budget.", { amount: formatMoney(snap.shortBy) })
+            : snap.limitedByMoney ? t("Limited to what's free in your accounts.")
+            : snap.due > 0 ? t("{amount} held back for bills still to come.", { amount: formatMoney(snap.due) }) : null}</span>
+          {snap.hasBudget && <button onClick={(e) => { e.stopPropagation(); setHowOpen(true); }}>{t("How is this calculated?")}</button>}
+          <button onClick={(e) => { e.stopPropagation(); onRecap(); }}>{t("Month so far")}</button>
+        </div>
       </section>
 
+      <div className="quick-actions" role="group" aria-label={t("Quick actions")}>
+        <button onClick={() => onAdd()}><Icon name="plus" size={20} />{t("Expense")}</button>
+        <button onClick={onIncome}><Icon name="download" size={20} />{t("Income")}</button>
+        <button onClick={onScan}><Icon name="scan" size={20} />{t("Scan receipt")}</button>
+        <button onClick={onImport}><Icon name="upload" size={20} />{t("Import")}</button>
+      </div>
+
       <section className="col gap8 dash-repeats">
-        <div className="section-title"><span>{t("One-tap repeats")}</span><span className="t-muted">{t("Hold to edit")}</span></div>
+        <div className="section-title">
+          <span>{editChips ? t("Tap a repeat to change it") : t("One-tap repeats")}</span>
+          {s.chips.length > 0 && (
+            <button className="btn ghost small-btn" aria-label={editChips ? undefined : t("Edit repeats")} onClick={() => setEditChips(!editChips)}>{editChips ? t("Done") : t("Edit")}</button>
+          )}
+        </div>
         <div className="chips">
-          {s.chips.map((c) => <ChipButton key={c.id} chip={c} onEdit={setChipMenu} />)}
+          {s.chips.map((c) => <ChipButton key={c.id} chip={c} editing={editChips} onEdit={setChipMenu} />)}
           <button className="chip dashed" onClick={() => setNewChip(true)}>+ {t("Pin")}</button>
         </div>
       </section>
 
-      {(pending > 0 || explainHeld || missed > 0 || backupDays !== null || offerRecap || (!loggedToday && hour >= 19 && month.length > 0)) && (
+      {notices.length > 0 && (
         <div className="col gap8 dash-banners">
-          {offerRecap && (
-            <div className="banner info recap-banner">
-              <Icon name="sparkle" size={20} />
-              <button className="grow" onClick={() => { markRecapSeen(); shell.openRecapShare("last"); }}>
-                {t("Your {month} recap is ready. Share it?", { month: monthLabel(lastMonth, dateLocale()) })}
-              </button>
-              <button className="icon-btn" aria-label={t("Dismiss")} onClick={markRecapSeen}><Icon name="close" size={16} /></button>
-            </div>
-          )}
-          {explainHeld && (
-            <div className="banner info">
-              <Icon name="info" size={20} />
-              <button className="grow" onClick={() => { markHeldSeen(); setHowOpen(true); }}>
-                {t("Safe to spend now holds back {amount} for bills still to come, so it's lower than before.", { amount: formatMoney(snap.due) })}
-              </button>
-              <button className="icon-btn" aria-label={t("Dismiss")} onClick={markHeldSeen}><Icon name="close" size={16} /></button>
-            </div>
-          )}
-          {missed > 0 && (
-            <button className="banner" onClick={() => setMissedOpen(true)}>
-              <Icon name="repeat" size={20} />
-              <span className="grow">{missed === 1 ? t("1 repeating entry came due while you were away") : t("{n} repeating entries came due while you were away", { n: missed })}</span>
-              <Icon name="next" size={16} />
-            </button>
-          )}
-          {pending > 0 && (
-            <button className="banner" onClick={onInbox}>
-              <Icon name="inbox" size={20} /><span className="grow">{pending} captured payment{pending === 1 ? "" : "s"} to review</span><Icon name="next" size={16} />
-            </button>
-          )}
-          {!loggedToday && hour >= 19 && month.length > 0 && (
-            <button className="banner info" onClick={() => onAdd()}><Icon name="plus" size={20} /><span className="grow">{t("Anything to log for today?")}</span></button>
-          )}
-          {backupDays !== null && (
-            <button className="banner" onClick={onSettings}>
-              <Icon name="download" size={20} />
-              <span className="grow">{s.settings.lastBackupAt ? `Last backup was ${backupDays} days ago` : "You haven't backed up yet"}. Your data lives only in this browser.</span>
-              <Icon name="next" size={16} />
-            </button>
+          {shownNotices.map((n) => <Fragment key={n.key}>{n.node}</Fragment>)}
+          {moreNotices > 0 && (
+            <button className="btn ghost small-btn" onClick={() => setAllNotices(true)}>{moreNotices === 1 ? t("1 more notice") : t("{n} more notices", { n: moreNotices })}</button>
           )}
         </div>
       )}
-
-      {foundMonthly > 0 && (
-        <button className="note-card" onClick={() => go("plan")}>
-          <span className="note-icon"><Icon name="repeat" size={18} /></span>
-          <span className="grow col">
-            <strong>{found.length} repeating charge{found.length === 1 ? "" : "s"} found</strong>
-            <span className="t-muted small">About {formatMoney(foundMonthly)} a month. Check them in Plan and keep track of the ones you still use.</span>
-          </span>
-          <Icon name="next" size={16} />
-        </button>
-      )}
       </div>
 
-      <DashCard className="dash-month" title={t("This month")} sub={monthLabel(now, dateLocale())} action={t("Reports")} onAction={() => go("reports")}>
-          {note && (
-            <div className={`dash-note ${note.tone}`}>
-              <Icon name={note.tone === "warn" ? "alert" : note.tone === "good" ? "check" : "info"} size={16} />
-              <span><strong>{note.title}.</strong> {note.detail}</span>
-            </div>
-          )}
-          <div className="dash-stats">
-            <Stat label={t("Spent")} value={formatMoney(stats.total)}
-              detail={prevStats.total > 0 && prevSame > 0 ? (stats.total >= prevSame
-                ? t("{pct}% more than by this day last month", { pct: Math.round((stats.total / prevSame - 1) * 100) })
-                : t("{pct}% less than by this day last month", { pct: Math.round((1 - stats.total / prevSame) * 100) })) : undefined}
-              tone={prevSame > 0 && stats.total > prevSame * 1.1 ? "warn" : prevSame > 0 && stats.total < prevSame ? "good" : undefined} />
-            <Stat label={received ? t("Income") : t("Expected income")} value={income ? formatMoney(income) : "—"}
-              detail={income ? undefined : t("Add income to see what's left")} />
-            <Stat label={!income || income >= stats.total ? t("Left over") : t("Overspent")} value={income ? formatMoney(Math.abs(income - stats.total)) : "—"}
-              detail={rate !== null && rate > 0 ? t("{n}% saved", { n: Math.round(rate * 100) }) : undefined} tone={income && income < stats.total ? "warn" : undefined} />
-            <Stat label={t("A day, on average")} value={formatMoney(stats.dailyAvg)}
-              detail={stats.projected !== null && stats.elapsed < stats.days ? t("{amount} by month end", { amount: formatMoney(stats.projected) }) : undefined} />
-          </div>
-          {stats.count > 0 && (
-            <>
-              <PaceChart days={stats.days} elapsed={stats.elapsed} current={cumulative(stats.daily)} previous={cumulative(prevStats.daily)}
-                budget={snap.hasBudget ? snap.budget : 0} projected={stats.projected} monthName={monthLabel(now, dateLocale())} prevName={monthLabel(addMonths(now, -1), dateLocale())} />
-              <div className="viz-legend">
-                <LegendItem kind="line" label={monthLabel(now, dateLocale())} />
-                {stats.projected !== null && stats.elapsed < stats.days && <LegendItem kind="dash" label={t("At this pace")} />}
-                {prevStats.total > 0 && <LegendItem kind="muted" label={monthLabel(addMonths(now, -1), dateLocale())} />}
-                {snap.hasBudget && <LegendItem kind="ref" label={t("Even budget pace")} />}
-              </div>
-            </>
-          )}
-        </DashCard>
+      {lead && <div className="dash-lead">{content[lead.id]}</div>}
 
       {/* The rest fill columns as tightly as they fit: no card is stretched to match another. */}
-      <div className="dash-grid">
-        <DashCard title={t("Where it went")} sub={prevStats.total > 0 ? t("Against the same days last month") : undefined} action={t("Reports")} onAction={() => go("reports")}>
-          {where.length === 0 ? (
-            <p className="t-muted small" style={{ margin: 0 }}>{t("Nothing spent this month yet.")}</p>
-          ) : (
-            <BarList markerLabel={t("budget")} rows={where.map((c) => {
-              const before = prevByCat.get(c.category) ?? 0;
-              const diff = c.total - before;
-              return {
-                key: c.category, lead: <CategoryIcon category={c.category} size={32} />, label: categoryMeta(c.category).title, value: c.total, marker: c.limit,
-                // How it compares with the same days last month, beside the name; over budget wins.
-                flag: c.limit && c.total > c.limit ? <span className="tiny t-strong" style={{ color: "var(--danger)" }}>{t("Over budget")}</span>
-                  : prevStats.total > 0 && diff !== 0 ? <span className="tiny num" style={{ color: diff < 0 ? "var(--good)" : before && diff > before * 0.25 ? "var(--warn)" : "var(--muted)" }}>
-                    {diff > 0 ? "▲" : "▼"} {formatMoney(Math.abs(diff))}</span> : undefined,
-              };
-            })} />
-          )}
-          {otherSpend > 0 && <span className="tiny t-muted">{t("{amount} in other categories", { amount: formatMoney(otherSpend) })}</span>}
-          {otherBudgets.map((b) => <BudgetMini key={b.category} label={`${categoryMeta(b.category).title} · ${b.period === "week" ? t("this week") : t("this year")}`} spent={b.spent} limit={b.limit} />)}
-        </DashCard>
+      {others.length > 0 && <div className="dash-grid" data-cards={Math.min(others.length, 3)}>{others.map((c) => <Fragment key={c.id}>{content[c.id]}</Fragment>)}</div>}
 
-        <DashCard title={t("Coming up")} sub={upcoming.length ? t("{amount} in 14 days", { amount: formatMoney(upcomingTotal) }) : undefined} action={t("Plan")} onAction={() => go("plan")}>
-          {upcoming.length === 0 ? (
-            <p className="t-muted small" style={{ margin: 0 }}>{t("Nothing due in the next two weeks. Add rent, recharges and subscriptions in Plan.")}</p>
-          ) : (
-            <ul className="due-list">
-              {upcoming.slice(0, 4).map((u) => {
-                const d = new Date(u.at);
-                const soon = u.at - now.getTime() < 3 * 86_400_000;
-                return (
-                  <li key={u.key}>
-                    <span className={`due-date${soon ? " soon" : ""}`}><strong>{d.getDate()}</strong><span>{d.toLocaleDateString(dateLocale(), { month: "short" })}</span></span>
-                    <span className="grow col" style={{ minWidth: 0 }}>
-                      <span className="t-strong ellipsis">{u.name}</span>
-                      <span className="tiny t-muted">{u.found ? t("Found in your spending") : categoryMeta(u.category).title}</span>
-                    </span>
-                    <span className="num t-strong">{formatMoney(u.amount)}</span>
-                  </li>
-                );
-              })}
-              {upcoming.length > 4 && <li className="tiny t-muted">{t("and {n} more", { n: upcoming.length - 4 })}</li>}
-            </ul>
-          )}
-        </DashCard>
+      <button className="btn ghost dash-customise" onClick={() => setCustomising(true)}><Icon name="grid" size={16} />{t("Customise Home")}</button>
 
-        {(cards.length > 0 || unlinked.length > 0) && (
-          <DashCard title={t("Credit cards")} sub={cardsSub(s, cards)} action={t("Accounts")} onAction={() => go("accounts")}>
-            <div className="col gap12">
-              {cards.slice(0, 4).map((a) => {
-                const u = cardLimitUsage(a, s);
-                const bill = cardStatus(a, s, now);
-                const act = cardActivity(a, s, now, 1);
-                const spent = act.periods[0]?.spent ?? 0;
-                const line = bill?.due
-                  ? t("{amount} due {date}", { amount: formatMoney(bill.due.amount), date: bill.due.date.toLocaleDateString(dateLocale(), { day: "numeric", month: "short" }) })
-                  : spent ? (a.statementDay ? t("{amount} spent this statement", { amount: formatMoney(spent) }) : t("{amount} spent this month", { amount: formatMoney(spent) }))
-                  : a.tracked ? t("Nothing spent on it yet") : t("Tap to have it follow your expenses");
-                return (
-                  <button key={a.id} className="col gap4 card-dash-row" onClick={() => setCardOpen(a.id)}>
-                    <span className="row between small" style={{ width: "100%" }}>
-                      <span className="t-strong ellipsis">{a.name}</span>
-                      <span className="num t-strong" style={{ color: act.owed > 0 ? "var(--warn)" : undefined }}>{act.owed < 0 ? "+" : ""}{formatMoney(Math.abs(act.owed))}</span>
-                    </span>
-                    {u && <Progress value={u.share} tone={u.tone === "over" ? "over" : u.tone === "near" ? "warn" : "ok"} />}
-                    <span className="tiny t-muted" style={{ textAlign: "left" }}>{line}</span>
-                  </button>
-                );
-              })}
-              {cardThis > 0 && (
-                <span className="tiny t-muted">{cardPrev > 0
-                  ? t("{amount} on cards this month, {prev} by this day last month", { amount: formatMoney(cardThis), prev: formatMoney(cardPrev) })
-                  : t("{amount} on cards this month", { amount: formatMoney(cardThis) })}</span>
-              )}
-              {unlinked.length > 0 && (
-                <div className="row between gap8" style={{ alignItems: "center" }}>
-                  <span className="tiny" style={{ color: "var(--warn)" }}>{t("{amount} paid by “Credit card” isn't on any card yet", { amount: formatMoney(unlinked.reduce((x, e) => x + e.amount, 0)) })}</span>
-                  {cards.length > 0
-                    ? <button className="btn ghost small-btn" onClick={() => setCardOpen(cards[0].id)}>{t("Choose the card")}</button>
-                    : <button className="btn ghost small-btn" onClick={() => go("accounts")}>{t("Add your card")}</button>}
-                </div>
-              )}
-            </div>
-          </DashCard>
-        )}
-
-        <DashCard title={t("Net worth")} action={t("Accounts")} onAction={() => go("accounts")}>
-          {s.accounts.length === 0 && s.loans.length === 0 ? (
-            <p className="t-muted small" style={{ margin: 0 }}>{t("Add your bank, cards, cash and investments to track net worth month by month.")}</p>
-          ) : (
-            <>
-              <div className="row between" style={{ alignItems: "flex-end", gap: 12 }}>
-                <div className="col gap4">
-                  <span className="display num" style={{ fontSize: 28 }}>{netWorth < 0 ? "−" : ""}{formatMoney(Math.abs(netWorth))}</span>
-                  {prevNet !== null && prevNet !== netWorth && (
-                    <span className={`tiny t-strong ${netWorth > prevNet ? "in" : "out"}`}>{netWorth > prevNet ? "▲" : "▼"} {t("{amount} since last month", { amount: formatMoney(Math.abs(netWorth - prevNet)) })}</span>
-                  )}
-                </div>
-                <Sparkline values={series.map((p) => p.net)} />
-              </div>
-              <dl className="dash-breakdown">
-                {worth.map((r) => (
-                  <div key={r.label}>
-                    <dt>{r.label}{r.detail && <span className="tiny t-muted"> · {r.detail}</span>}</dt>
-                    <dd className={`num${r.value < 0 ? " owe" : ""}`}>{r.value < 0 ? "−" : ""}{formatMoney(Math.abs(r.value))}</dd>
-                  </div>
-                ))}
-              </dl>
-            </>
-          )}
-          {looseCount > 0 && (
-            <div className="row between gap8" style={{ alignItems: "center" }}>
-              <span className="tiny" style={{ color: "var(--warn)" }}>{looseCount === 1
-                ? t("1 entry isn't linked to any of your accounts")
-                : t("{n} entries aren't linked to any of your accounts", { n: looseCount })}</span>
-              <button className="btn ghost small-btn" onClick={() => setIncomeLink(true)}>{t("Link them")}</button>
-            </div>
-          )}
-          {(owe.owedToYou > 0 || owe.youOwe > 0) && (
-            <button className="dash-people" onClick={() => go("people")}>
-              <Icon name="split" size={16} />
-              <span className="grow small">{[owe.owedToYou ? t("{amount} owed to you", { amount: formatMoney(owe.owedToYou) }) : "", owe.youOwe ? t("you owe {amount}", { amount: formatMoney(owe.youOwe) }) : ""].filter(Boolean).join(" · ")}</span>
-              <Icon name="next" size={14} />
-            </button>
-          )}
-        </DashCard>
-
-      </div>
-
-      <DashCard className="dash-recent" title={t("Recent")} action={t("All activity")} onAction={() => go("activity")} flush>
-          {recent.length === 0 ? (
-            <div style={{ padding: "4px 16px 16px" }}>
-              <p className="t-muted small" style={{ margin: "0 0 12px" }}>{t("Nothing logged yet. Tap a repeat above, press + or N, or type a sentence with Smart add.")}</p>
-              <button className="btn primary" onClick={() => onAdd()}>{t("Log an expense")}</button>
-            </div>
-          ) : (
-            <div className="recent-list">
-              {recent.map((e) => <button key={e.id} className="row-btn" onClick={() => onOpen(e)}><ExpenseRowView e={e} /></button>)}
-            </div>
-          )}
-        </DashCard>
-
+      <HomeCardsSheet open={customising} onClose={() => setCustomising(false)} />
       <ChipEditor chip={chipMenu} open={chipMenu !== null || newChip} onClose={() => { setChipMenu(null); setNewChip(false); }} />
       <CardSheet cardId={cardOpen} onClose={() => setCardOpen(null)} onOpenExpense={onOpen} />
       <LinkAccountsSheet open={incomeLink} onClose={() => setIncomeLink(false)} />
@@ -454,7 +505,7 @@ function Stat({ label, value, detail, tone }: { label: string; value: string; de
     <div className="dash-stat">
       <span className="tiny t-muted">{label}</span>
       <span className="num dash-stat-value">{value}</span>
-      {detail && <span className="tiny" style={{ color: tone === "warn" ? "var(--warn)" : tone === "good" ? "var(--good)" : "var(--muted)" }}>{detail}</span>}
+      {detail && <span className={`tiny ${tone ? `t-${tone}` : "t-muted"}`}>{detail}</span>}
     </div>
   );
 }
@@ -465,9 +516,9 @@ function BudgetMini({ label, spent, limit }: { label: string; spent: number; lim
     <div className="col gap4">
       <div className="row between small">
         <span className="t-strong">{label}</span>
-        <span className="num" style={{ color: f > 1 ? "var(--danger)" : "var(--muted)" }}>{formatMoney(spent)} / {formatMoney(limit)}</span>
+        <span className={`num ${f > 1 ? "t-danger" : "t-muted"}`}>{formatMoney(spent)} / {formatMoney(limit)}</span>
       </div>
-      <Progress value={f} tone={f > 1 ? "over" : f > 0.8 ? "warn" : "ok"} />
+      <Progress label={label} value={f} tone={f > 1 ? "over" : f > 0.8 ? "warn" : "ok"} />
     </div>
   );
 }

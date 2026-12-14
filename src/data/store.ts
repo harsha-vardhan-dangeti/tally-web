@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { db, type StoreName, type Write } from "./db";
+import { DEMO } from "./demo";
 import { toChange, type Change, type LocalRecord } from "./syncCore";
 import { categoryMeta, guessCategory, isCategory, setCategoryDefs, toCategory, type Category, type CategoryDef } from "../core/categories";
 import { matchRule, sanitizeRules, setRules, type Rule } from "../core/rules";
@@ -9,6 +10,7 @@ import {
   crossedThreshold, monthKey, monthRange, periodBounds, sameDay, setMonthStartDay, type BudgetPeriod,
 } from "../core/budget";
 import { budgetFor, readBudgetHistory, rememberBudget, safeToSpend, type BudgetFrom, type BudgetSnapshot } from "../core/safeToSpend";
+import { readHomeCards, type HomeCardSetting } from "../core/homeCards";
 import { dueForKey, dueInPeriod, duesBetween, duesSince, lastPeriodKey, nextDueDate, periodKey, type Every, type Repeat } from "../core/schedule";
 import { cardBill, cardCycle, cardPeriods, cardUsage, type CardBill, type CardUsage } from "../core/cards";
 import { dueDate as emiDate } from "../core/loans";
@@ -25,7 +27,7 @@ import { parseBackup, type Backup } from "./backup";
 
 export type Source = "manual" | "smart" | "shortcut" | "capture" | "receipt" | "recurring" | "import";
 export const SOURCE_LABEL: Record<Source, string> = {
-  manual: "Logged in Tally", smart: "Smart add", shortcut: "Logged from a Shortcut",
+  manual: "Logged in Tally", smart: "Typed or scanned", shortcut: "Logged from a Shortcut",
   capture: "Captured payment", receipt: "Scanned receipt", recurring: "Recurring bill", import: "Imported",
 };
 
@@ -210,6 +212,8 @@ export interface Settings {
   budgetHistory?: BudgetFrom[];
   /** Kept aside every month, so it isn't part of safe to spend (paise). */
   reserve?: number;
+  /** Home's cards in the order chosen, with the hidden ones marked. Absent: the usual order (see core/homeCards.ts). */
+  homeCards?: HomeCardSetting[];
   monthlyIncome: number;
   defaultAccount: string;
   lockCredentialId: string | null;
@@ -445,6 +449,7 @@ function readSettings(stored: unknown): Settings {
     methodAccounts: readMethodAccounts(v.methodAccounts),
     reserve: Number.isSafeInteger(v.reserve) && v.reserve! >= 0 ? v.reserve : 0,
     budgetHistory: readBudgetHistory(v.budgetHistory).budgetHistory,
+    homeCards: readHomeCards(v.homeCards).homeCards,
   };
 }
 
@@ -789,7 +794,7 @@ export async function retryUnsaved(): Promise<boolean> {
 
 // ---------- other open tabs ----------
 
-const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("tally");
+const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(DEMO ? "tally-demo" : "tally");
 let reading: ReturnType<typeof setTimeout> | undefined;
 /** Tally open in another tab reads the data again. Otherwise it would save its older copy over this one. */
 export function tellOtherTabs() { tabs?.postMessage("saved"); }
@@ -2248,7 +2253,7 @@ export function runDue(now = new Date()) {
 /**
  *  ?log=180&cat=food&note=Coffee         → logs immediately
  *  ?capture=640&merchant=Chutneys         → adds to Inbox as pending (Apple Pay automation)
- *  ?add  /  ?smart                        → opens Quick Add / Smart add
+ *  ?add  /  ?smart                        → opens Quick add / Type or scan
  */
 export function handleUrlActions(search: string, open: (sheet: "quickAdd" | "smartAdd") => void) {
   const params = new URLSearchParams(search);

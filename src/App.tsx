@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getState, handleUrlActions, load, runDue, useTally, type Expense } from "./data/store";
+import { DEMO } from "./data/demo";
+import { openDemo } from "./data/demoStore";
 import { Icon } from "./ui/icons";
 import { Sheet, ToastHost, UpdateBar, useLongPress } from "./ui/components";
 import { Home } from "./screens/Dashboard";
 import { Activity } from "./screens/Activity";
 import { Reports } from "./screens/Reports";
 import { Accounts } from "./screens/Accounts";
+import { ImportSheet } from "./screens/Import";
 import { QuickAdd, SmartAdd } from "./screens/AddSheets";
 import { GroupBillAdd } from "./screens/Groups";
 import { Detail } from "./screens/Detail";
@@ -19,6 +22,7 @@ import { FeedbackSheet } from "./screens/Feedback";
 import { t } from "./i18n";
 import { ShellContext } from "./ui/ProfileMenu";
 import { Opening, StorageHelp, UnsavedBar } from "./ui/Storage";
+import { DemoBar } from "./ui/DemoBar";
 import { Sidebar } from "./ui/Sidebar";
 import { unlock } from "./screens/lock";
 import { startCloud } from "./data/cloud";
@@ -28,7 +32,7 @@ type Tab = "home" | "activity" | "reports" | "plan" | "people" | "accounts" | "i
 // Read once at startup, before the tab effect rewrites the URL.
 const INITIAL_SEARCH = typeof location !== "undefined" ? location.search : "";
 let urlHandled = false;
-type SheetName = "quickAdd" | "smartAdd" | "income" | "groupBill" | "more" | "search" | "recap" | "recapShare" | "settings" | "feedback" | null;
+type SheetName = "quickAdd" | "smartAdd" | "scan" | "import" | "income" | "groupBill" | "more" | "search" | "recap" | "recapShare" | "settings" | "feedback" | null;
 
 /** `phone`: shown in the phone's tab bar too. Accounts is reached from Home's net worth card there. */
 /** `phone`: in the phone's tab bar, two each side of the add button; the rest are under More. */
@@ -56,7 +60,7 @@ export function App() {
   const [locked, setLocked] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void (DEMO ? openDemo() : load()); }, []);
 
   // Signed in with Google: pick up the session and keep this device in step with the others.
   // Bills that fell due are added after that, in case another device already added or changed them.
@@ -86,7 +90,7 @@ export function App() {
 
   // Lets the website greet returning users with "Open your Tally". Holds no expense data.
   useEffect(() => {
-    if (!s.settings.onboarded) return;
+    if (!s.settings.onboarded || DEMO) return;
     try { localStorage.setItem("tally:onboarded", "1"); } catch { /* storage blocked */ }
   }, [s.settings.onboarded]);
 
@@ -106,10 +110,13 @@ export function App() {
 
   useEffect(() => {
     // With the lock on, a link only logs once the owner has unlocked.
-    if (!s.ready || !s.settings.onboarded || urlHandled || (s.settings.lockCredentialId && !unlocked)) return;
+    if (DEMO || !s.ready || !s.settings.onboarded || urlHandled || (s.settings.lockCredentialId && !unlocked)) return;
     urlHandled = true; // StrictMode runs effects twice in dev; log only once.
     handleUrlActions(INITIAL_SEARCH, (name) => setSheet(name));
   }, [s.ready, s.settings.onboarded, s.settings.lockCredentialId, unlocked]);
+
+  // The website's Help and feedback link, for anyone: setting Tally up comes after.
+  useEffect(() => { if (s.ready && new URLSearchParams(INITIAL_SEARCH).has("feedback")) setSheet("feedback"); }, [s.ready]);
 
   useEffect(() => {
     history.replaceState(null, "", tab === "home" ? location.pathname : `#${tab}`);
@@ -142,7 +149,7 @@ export function App() {
   }, [sheet, detailId]);
 
   if (!s.ready) return s.problem ? <StorageHelp problem={s.problem} /> : <Opening blocked={dbBlocked} />;
-  if (!s.settings.onboarded) return <><UnsavedBar /><Welcome /></>;
+  if (!s.settings.onboarded) return <><UnsavedBar /><Welcome /><FeedbackSheet open={sheet === "feedback"} onClose={close} /><ToastHost /></>;
 
   const pending = s.expenses.filter((e) => e.pending).length;
   // Inbox only matters when an iPhone Shortcut has captured something to review.
@@ -157,14 +164,15 @@ export function App() {
         items={tabs.map((x) => ({ id: x.id, label: t(x.label), icon: x.icon, badge: x.id === "inbox" ? pending : undefined }))} />
 
       <main className="main">
+        {DEMO && <DemoBar />}
         <UpdateBar />
         <UnsavedBar />
         {tab === "home" && (
           <Home onOpen={openDetail} onAdd={(day) => { setAddDate(day ?? null); setSheet("quickAdd"); }} onSearch={() => setSheet("search")}
-            onRecap={() => setSheet("recap")} onInbox={() => setTab("inbox")} onSettings={() => setSheet("settings")} go={setTab} />
+            onIncome={() => setSheet("income")} onScan={() => setSheet("scan")} onImport={() => setSheet("import")} onRecap={() => setSheet("recap")} onInbox={() => setTab("inbox")} onSettings={() => setSheet("settings")} go={setTab} />
         )}
         {tab === "activity" && (
-          <Activity onOpen={openDetail} onAdd={(day) => { setAddDate(day ?? null); setSheet("quickAdd"); }} onSearch={() => setSheet("search")} />
+          <Activity onOpen={openDetail} onAdd={(day) => { setAddDate(day ?? null); setSheet("quickAdd"); }} onSearch={() => setSheet("search")} onImport={() => setSheet("import")} />
         )}
         {tab === "reports" && <Reports onOpen={openDetail} />}
         {tab === "plan" && <Plan />}
@@ -213,7 +221,8 @@ export function App() {
         onIncome={() => setSheet("income")} onGroupBill={() => setSheet("groupBill")} />
       <GroupBillAdd open={sheet === "groupBill"} onClose={close} />
       <IncomeEditor value={incomeValue} onClose={() => { setAddDate(null); close(); }} />
-      <SmartAdd open={sheet === "smartAdd"} onClose={close} />
+      <SmartAdd open={sheet === "smartAdd" || sheet === "scan"} scan={sheet === "scan"} onClose={close} />
+      <ImportSheet open={sheet === "import"} onClose={close} />
       <Search open={sheet === "search"} onClose={close} onOpen={(e) => { setSheet(null); setDetailId(e.id); }} />
       <Recap open={sheet === "recap"} onClose={close} onShare={() => { setRecapMonth("this"); setSheet("recapShare"); }} />
       <RecapShare open={sheet === "recapShare"} initial={recapMonth} onClose={close} />
@@ -239,8 +248,7 @@ export function App() {
 function AddFab({ onTap, onLong }: { onTap: () => void; onLong: () => void }) {
   const press = useLongPress(onTap, onLong);
   return (
-    <button className="fab" aria-label="Add expense (long press for Smart add)" {...press}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onTap(); } }}>
+    <button className="fab" aria-label={t("Add expense")} {...press}>
       <Icon name="plus" size={28} stroke={2.4} />
     </button>
   );

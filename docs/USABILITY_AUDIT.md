@@ -2,6 +2,8 @@
 
 Checked on 14 December 2026 against commit `fd9ec05`.
 
+> This is how Tally was before Phase 1. For what has changed since, see the results in the [implementation plan](IMPLEMENTATION_PLAN.md).
+
 **No real people took part.** This is a review of the screens and code, plus automated checks in a desktop browser. It can find likely problems, but not prove that people understand Tally. The [last section](#testing-with-real-people) describes how to find that out.
 
 ## Main findings

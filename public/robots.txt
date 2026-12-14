@@ -1,0 +1,6 @@
+# /app, /demo and /pay ask not to be listed with a "noindex" tag. Crawlers must be able to open them to
+# see it, so they aren't disallowed here.
+User-agent: *
+Disallow: /api/
+
+Sitemap: https://tally-web-kappa.vercel.app/sitemap.xml

@@ -1,6 +1,8 @@
 # Feature inventory
 
-What Tally does today, and how it compares with each requirement in the product requirements. Checked on 14 December 2026 against commit `fd9ec05`, the version that is live.
+What Tally does today, and how it compares with each requirement in the product requirements. Checked on 14 December 2026 against commit `fd9ec05`.
+
+> This is how Tally was before Phase 1. For what has changed since, see the results in the [implementation plan](IMPLEMENTATION_PLAN.md).
 
 - [Features](#features)
 - [Requirements by module](#requirements-by-module)

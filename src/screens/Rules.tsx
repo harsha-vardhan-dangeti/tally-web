@@ -6,7 +6,7 @@ import { CategoryIcon, Icon } from "../ui/icons";
 import { Empty, Field, Sheet } from "../ui/components";
 import { CategorySelect } from "../ui/CategorySelect";
 
-/** Settings → Rules: "when a payment mentions …, it's …". Used by Smart add, captures and bank imports. */
+/** Settings → Rules: "when a payment mentions …, it's …". Used by Type or scan (Smart add), captures and bank imports. */
 export function RulesSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const s = useTally();
   const [editing, setEditing] = useState<Rule | "new" | null>(null);

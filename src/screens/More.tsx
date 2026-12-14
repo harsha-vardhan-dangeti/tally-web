@@ -163,7 +163,7 @@ export function Recap({ open, onClose, onShare }: { open: boolean; onClose: () =
       actions={<button className="btn ghost" onClick={onShare}><Icon name="upload" size={16} />{t("Share")}</button>}>
       <div className="card col gap8" style={{ background: "var(--surface-2)" }}>
         <span className="t-muted small">Forecast for month end</span>
-        <span className="display num" style={{ fontSize: 26 }}>You'll spend about {formatMoney(snap.projected)}</span>
+        <span className="display num" style={{ fontSize: "1.625rem" }}>You'll spend about {formatMoney(snap.projected)}</span>
         {snap.hasBudget && (
           <>
             <span className="t-strong small" style={{ color: diff >= 0 ? "var(--good)" : "var(--danger)" }}>
@@ -439,7 +439,7 @@ export function Settings({ open, onClose, onFeedback }: { open: boolean; onClose
             </div>
           </div>
         )}
-        <p className="t-muted tiny" style={{ margin: 0 }}>Keyboard: <span className="kbd">N</span> new expense · <span className="kbd">S</span> smart add · <span className="kbd">/</span> search · <span className="kbd">Esc</span> close</p>
+        <p className="t-muted tiny" style={{ margin: 0 }}>Keyboard: <span className="kbd">N</span> new expense · <span className="kbd">S</span> type or scan · <span className="kbd">/</span> search · <span className="kbd">Esc</span> close</p>
       </Sheet>
       <ImportSheet open={importing} onClose={() => setImporting(false)} />
       <CategoriesSheet open={categories} onClose={() => setCategories(false)} />
